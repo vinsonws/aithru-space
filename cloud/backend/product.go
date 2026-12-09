@@ -1,0 +1,371 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"html/template"
+	"io"
+	"io/fs"
+	"log"
+	"mime"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/lib/pq"
+	"github.com/vinsonws/aithru-space/cloud/backend/internal/access"
+	"github.com/vinsonws/aithru-space/cloud/web"
+	"github.com/vinsonws/aithru-space/shared/credential"
+	"golang.org/x/crypto/bcrypt"
+)
+
+func (c *cloud) watchCredentials(ctx context.Context) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			c.prune(ctx)
+		}
+	}
+}
+
+func (c *cloud) prune(ctx context.Context) {
+	c.mu.RLock()
+	snapshot := make([]*activeSession, 0, len(c.active))
+	ids := make([]string, 0, len(c.active))
+	for _, a := range c.active {
+		snapshot = append(snapshot, a)
+		ids = append(ids, a.identity.Credential)
+	}
+	c.mu.RUnlock()
+	if len(ids) == 0 {
+		return
+	}
+	check, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	valid, err := c.db.ValidCredentials(check, ids)
+	for _, a := range snapshot {
+		if err == nil && valid[a.identity.Credential] {
+			continue
+		}
+		c.removeActive(a)
+		a.conn.Close()
+		a.transport.CloseIdleConnections()
+	}
+}
+
+func (c *cloud) session(binding string) *activeSession {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.active[binding]
+}
+
+func jsonOut(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(v)
+}
+
+func decode(r *http.Request, v any) error {
+	format, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if format != "application/json" {
+		return errors.New("expected JSON")
+	}
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if err := d.Decode(v); err != nil {
+		return err
+	}
+	if err := d.Decode(new(any)); err != io.EOF {
+		return errors.New("expected one object")
+	}
+	return nil
+}
+
+func cookie(r *http.Request, name string) string {
+	c, _ := r.Cookie("__Host-space-" + name)
+	if c == nil {
+		return ""
+	}
+	return c.Value
+}
+
+func setCookie(w http.ResponseWriter, name, value string, age int) {
+	http.SetCookie(w, &http.Cookie{Name: "__Host-space-" + name, Value: value, MaxAge: age, Path: "/", HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
+}
+
+func (c *cloud) admin(r *http.Request) (string, error) {
+	var id string
+	err := c.db.QueryRowContext(r.Context(), `SELECT a.id FROM admin_session s JOIN cloud_admin a ON a.id=s.admin_id WHERE token_digest=$1 AND a.enabled AND s.revoked_at IS NULL AND s.expires_at>now()`, credential.Digest(cookie(r, "admin"))).Scan(&id)
+	return id, err
+}
+
+func appError(w http.ResponseWriter, err error) {
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, access.ErrDenied) {
+		http.Error(w, "操作未获授权或记录已失效", 403)
+		return
+	}
+	var pg *pq.Error
+	if errors.Is(err, access.ErrConflict) || (errors.As(err, &pg) && (pg.Code.Class() == "23" || pg.Code.Class() == "22")) {
+		http.Error(w, "状态或标识冲突，请刷新后重试", 409)
+		return
+	}
+	log.Printf("Space operation failed (%T)", err)
+	http.Error(w, "服务暂不可用", 503)
+}
+
+func (c *cloud) mountProduct(top *http.ServeMux) {
+	mux := http.NewServeMux()
+	index := template.Must(template.ParseFS(web.Files, "index.html"))
+	assets, _ := fs.Sub(web.Files, "assets")
+	mux.Handle("GET /static/space/", http.StripPrefix("/static/space/", http.FileServer(http.FS(assets))))
+	for _, page := range []string{"/{$}", "/login", "/admin/login", "/admin/{$}", "/admin/orgs/{org}"} {
+		mux.HandleFunc("GET "+page, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/admin/" || r.PathValue("org") != "" {
+				if _, err := c.admin(r); err != nil {
+					dest := "/admin/login"
+					if code := r.PathValue("org"); code != "" {
+						dest += "?org=" + url.QueryEscape(code)
+					}
+					http.Redirect(w, r, dest, 303)
+					return
+				}
+			}
+			if code := r.PathValue("org"); code != "" {
+				var exists bool
+				if err := c.db.QueryRowContext(r.Context(), "SELECT EXISTS(SELECT 1 FROM organization WHERE org_code=$1)", code).Scan(&exists); err != nil {
+					appError(w, err)
+					return
+				}
+				if !exists {
+					http.Error(w, "组织不存在", http.StatusNotFound)
+					return
+				}
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			password := ""
+			if r.URL.Path == "/admin/login" {
+				password = devAdminPassword
+			}
+			if err := index.Execute(w, password); err != nil {
+				log.Printf("render Cloud page: %v", err)
+			}
+		})
+	}
+	mux.HandleFunc("GET /workspace", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/space/apps", http.StatusSeeOther) })
+	mux.HandleFunc("POST /api/gateway/register", func(w http.ResponseWriter, r *http.Request) {
+		var e credential.Enrollment
+		if decode(r, &e) != nil {
+			http.Error(w, "invalid registration", 400)
+			return
+		}
+		if err := c.db.Redeem(r.Context(), e); err != nil {
+			var pg *pq.Error
+			if errors.Is(err, sql.ErrNoRows) || errors.Is(err, access.ErrDenied) || errors.Is(err, access.ErrConflict) || (errors.As(err, &pg) && (pg.Code.Class() == "23" || pg.Code.Class() == "22")) {
+				http.Error(w, "registration rejected", 403)
+			} else {
+				appError(w, err)
+			}
+			return
+		}
+		c.prune(context.WithoutCancel(r.Context()))
+		w.WriteHeader(204)
+	})
+	mux.HandleFunc("POST /api/gateway/verify", func(w http.ResponseWriter, r *http.Request) {
+		var e struct{ ID, Secret string }
+		if decode(r, &e) != nil {
+			http.Error(w, "invalid identity", 400)
+			return
+		}
+		if _, err := c.db.Authenticate(r.Context(), e.ID, e.Secret); err != nil {
+			appError(w, err)
+			return
+		}
+		w.WriteHeader(204)
+	})
+	mux.HandleFunc("POST /api/admin/login", c.adminLogin)
+	mux.HandleFunc("POST /api/admin/logout", func(w http.ResponseWriter, r *http.Request) {
+		_, err := c.db.ExecContext(r.Context(), "UPDATE admin_session SET revoked_at=now() WHERE token_digest=$1", credential.Digest(cookie(r, "admin")))
+		if err != nil {
+			appError(w, err)
+			return
+		}
+		setCookie(w, "admin", "", -1)
+		w.WriteHeader(204)
+	})
+	mux.HandleFunc("/api/admin/", func(w http.ResponseWriter, r *http.Request) {
+		id, err := c.admin(r)
+		if err != nil {
+			http.Error(w, "请先登录管理后台", 401)
+			return
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/admin/metrics":
+			c.adminMetrics(w, r)
+		case "GET /api/admin/events":
+			c.adminEvents(w, r)
+		case "GET /api/admin/sessions":
+			c.adminSessions(w, r)
+		case "GET /api/admin/state":
+			c.adminState(w, r)
+		case "POST /api/admin/organizations":
+			var input access.Organization
+			if decode(r, &input) != nil {
+				http.Error(w, "组织信息有误", 400)
+				return
+			}
+			if err := c.db.CreateOrganization(r.Context(), id, input); err != nil {
+				appError(w, err)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case "POST /api/admin/grants":
+			var g access.Grant
+			if decode(r, &g) != nil {
+				http.Error(w, "输入有误", 400)
+				return
+			}
+			code, err := c.db.Issue(r.Context(), id, g)
+			if err != nil {
+				appError(w, err)
+				return
+			}
+			jsonOut(w, map[string]string{"code": code})
+		case "POST /api/admin/change":
+			var change access.Change
+			if decode(r, &change) != nil {
+				http.Error(w, "输入有误", 400)
+				return
+			}
+			if err := c.db.Change(r.Context(), id, change); err != nil {
+				appError(w, err)
+				return
+			}
+			if change.Action == "disable" || change.Action == "revoke-credential" {
+				c.prune(context.WithoutCancel(r.Context()))
+			}
+			w.WriteHeader(204)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	mux.HandleFunc("POST /api/auth/start", c.startLogin)
+	mux.HandleFunc("POST /api/auth/login", c.memberLogin)
+	mux.HandleFunc("GET /api/auth/me", c.memberMe)
+	mux.HandleFunc("POST /api/auth/logout", c.memberLogout)
+	top.Handle("/", devRequestLog(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
+		if r.Method != "GET" && r.Method != "HEAD" {
+			if origin := r.Header.Get("Origin"); origin != "" {
+				u, err := url.Parse(origin)
+				if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, r.Host) {
+					http.Error(w, "origin rejected", 403)
+					return
+				}
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 16384)
+		}
+		mux.ServeHTTP(w, r)
+	})))
+}
+
+var dummyPassword, _ = bcrypt.GenerateFromPassword([]byte("unavailable account"), bcrypt.DefaultCost)
+
+func (c *cloud) adminLogin(w http.ResponseWriter, r *http.Request) {
+	var v struct{ Login, Password string }
+	if decode(r, &v) != nil || len(v.Password) > 72 {
+		http.Error(w, "输入有误", 400)
+		return
+	}
+	var id, hash string
+	err := c.db.QueryRowContext(r.Context(), "SELECT id,password_hash FROM cloud_admin WHERE login_name=$1 AND enabled", strings.ToLower(strings.TrimSpace(v.Login))).Scan(&id, &hash)
+	if err != nil {
+		hash = string(dummyPassword)
+	}
+	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(v.Password)) != nil || err != nil {
+		http.Error(w, "管理员账号或密码错误", 401)
+		return
+	}
+	token, d := credential.Token()
+	_, err = c.db.ExecContext(r.Context(), "INSERT INTO admin_session(admin_id,token_digest,expires_at) VALUES($1,$2,now()+interval '8 hours')", id, d)
+	if err != nil {
+		appError(w, err)
+		return
+	}
+	setCookie(w, "admin", token, 28800)
+	w.WriteHeader(204)
+}
+
+func (c *cloud) adminState(w http.ResponseWriter, r *http.Request) {
+	const query = `SELECT coalesce(json_agg(row_to_json(x) ORDER BY x.code),'[]') FROM (
+ SELECT o.id,o.org_code code,o.display_name name,o.enabled,coalesce((SELECT json_agg(row_to_json(y) ORDER BY y.state,y.created_at DESC,y.id) FROM (
+ SELECT b.id,b.state,b.gateway_identifier gateway,b.local_org_id local_org,b.created_at,b.activated_at,b.retired_at,
+ (SELECT max(occurred_at) FROM audit_event WHERE action='gateway.online' AND binding_id=b.id) last_online,
+ (SELECT action FROM audit_event WHERE action IN ('gateway.online','gateway.disconnected') AND binding_id=b.id ORDER BY occurred_at DESC LIMIT 1) last_connection_event,
+ coalesce((SELECT json_agg(k.id) FROM gateway_credential k WHERE k.binding_id=b.id AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())),'[]') credentials,
+ coalesce((SELECT json_agg(g.id) FROM registration_grant g WHERE g.binding_id=b.id AND used_at IS NULL AND revoked_at IS NULL AND expires_at>now()),'[]') grants
+ FROM gateway_binding b WHERE b.org_id=o.id AND (b.state<>'retired' OR $1<>'') ) y),'[]') bindings FROM organization o WHERE $1='' OR o.org_code=$1) x`
+	org := r.URL.Query().Get("org")
+	var orgs, events json.RawMessage
+	if err := c.db.QueryRowContext(r.Context(), query, org).Scan(&orgs); err != nil {
+		appError(w, err)
+		return
+	}
+	if org != "" && string(orgs) == "[]" {
+		http.Error(w, "组织不存在", http.StatusNotFound)
+		return
+	}
+	if err := c.db.QueryRowContext(r.Context(), `SELECT coalesce(json_agg(row_to_json(x)),'[]') FROM (SELECT e.occurred_at,e.action,o.org_code org,coalesce(a.login_name,e.actor_id) actor,e.target_id target FROM audit_event e LEFT JOIN organization o ON o.id=e.org_id LEFT JOIN cloud_admin a ON a.id::text=e.actor_id WHERE $1='' OR o.org_code=$1 ORDER BY occurred_at DESC LIMIT 100)x`, org).Scan(&events); err != nil {
+		appError(w, err)
+		return
+	}
+	online := map[string]string{}
+	c.mu.RLock()
+	for id, a := range c.active {
+		if org == "" || a.identity.Org == org {
+			online[id] = a.identity.Credential
+		}
+	}
+	c.mu.RUnlock()
+	jsonOut(w, map[string]any{"organizations": orgs, "events": events, "online": online})
+}
+
+func (c *cloud) adminSessions(w http.ResponseWriter, r *http.Request) {
+	var sessions json.RawMessage
+	err := c.db.QueryRowContext(r.Context(), `SELECT coalesce(json_agg(row_to_json(x) ORDER BY x.expires_at DESC),'[]') FROM (
+        SELECT s.id,s.local_user_id,s.expires_at FROM remote_session s JOIN gateway_binding b ON b.id=s.binding_id
+        JOIN organization o ON o.id=b.org_id WHERE o.org_code=$1 AND o.enabled AND b.state='active'
+        AND s.revoked_at IS NULL AND s.expires_at>now()) x`, r.URL.Query().Get("org")).Scan(&sessions)
+	if err != nil {
+		appError(w, err)
+		return
+	}
+	jsonOut(w, sessions)
+}
+
+func (c *cloud) adminEvents(w http.ResponseWriter, r *http.Request) {
+	params := r.URL.Query()
+	var page json.RawMessage
+	err := c.db.QueryRowContext(r.Context(), `WITH page AS (
+        SELECT e.id,e.occurred_at,o.org_code org,e.action,coalesce(a.login_name,e.actor_id) actor,e.target_id target
+        FROM audit_event e LEFT JOIN organization o ON o.id=e.org_id LEFT JOIN cloud_admin a ON a.id::text=e.actor_id
+        WHERE ($1='' OR o.org_code=$1) AND ($3='' OR e.binding_id=nullif($3,'')::uuid) AND ($2='' OR (e.occurred_at,e.id) <
+          (SELECT occurred_at,id FROM audit_event WHERE id=nullif($2,'')::uuid))
+        ORDER BY e.occurred_at DESC,e.id DESC LIMIT 51
+    ), items AS (SELECT * FROM page ORDER BY occurred_at DESC,id DESC LIMIT 50)
+    SELECT json_build_object('events',coalesce(json_agg(row_to_json(items) ORDER BY occurred_at DESC,id DESC),'[]'),
+        'more',(SELECT count(*)>50 FROM page)) FROM items`, params.Get("org"), params.Get("before"), params.Get("binding")).Scan(&page)
+	if err != nil {
+		appError(w, err)
+		return
+	}
+	jsonOut(w, page)
+}

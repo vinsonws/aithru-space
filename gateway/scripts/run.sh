@@ -1,0 +1,67 @@
+#!/bin/sh
+set -eu
+
+usage() {
+  cat <<'HELP'
+Usage: ./gateway/scripts/run.sh dev [gateway flags] [name=http(s)://upstream ...]
+       ./gateway/scripts/run.sh up|down
+  up     Build the release image and start Gateway with Docker Compose.
+  down   Stop the Gateway Compose deployment.
+  Setup: copy gateway/deploy/compose/.env.example to .env in the same directory.
+  GATEWAY_COMPOSE_ENV_FILE selects another environment file.
+
+Development:
+  Register a fresh Gateway with the local development Cloud on each start.
+  SPACE_DEV_PORT and SPACE_DEV_DIR select the Cloud port and certificate directory.
+  Default status URL: http://localhost:18088/
+  Routes default to gateway/routes.yaml. Use -routes <file> to override, or -routes '' for registration only.
+  For Platform login, open http://<Gateway-IP>:18088/ for Platform login.
+  SPACE_GATEWAY_DEV_PORT overrides the port.
+  Default Cloud login code: devorg. New outlets use the Cloud organization UUID.
+  Platform login: ./gateway/scripts/run.sh dev -org east platform=http://127.0.0.1:18080
+  If Platform uses a separate internal organization ID, add -local-org <platform-org-id>.
+  Example: ./gateway/scripts/run.sh dev -site echo.localhost:18088=echo echo=http://127.0.0.1:8080
+HELP
+}
+
+gateway_dir=$(CDPATH= cd "$(dirname "$0")/.." && pwd)
+case ${1:-dev} in
+  up|down)
+    if [ "$#" -ne 1 ]; then usage >&2; exit 2; fi
+    compose_dir="$gateway_dir/deploy/compose"
+    env_file=${GATEWAY_COMPOSE_ENV_FILE:-$compose_dir/.env}
+    if [ ! -f "$env_file" ]; then
+      echo "Missing Compose environment: $env_file (see $compose_dir/.env.example)" >&2
+      exit 1
+    fi
+    if ! command -v docker >/dev/null || ! docker compose version >/dev/null; then
+      echo "Gateway deployment requires Docker with the Compose plugin." >&2
+      exit 1
+    fi
+    GATEWAY_GIT_TAG=$(git -C "$gateway_dir" rev-parse --short=12 HEAD 2>/dev/null || echo latest)
+    export GATEWAY_GIT_TAG
+    compose() { docker compose --env-file "$env_file" -f "$compose_dir/docker-compose.yml" "$@"; }
+    if [ "$1" = down ]; then compose down; exit; fi
+    compose config --quiet
+    compose up --build -d --force-recreate --wait --wait-timeout 60
+    compose ps
+    echo "Gateway 内网转发已就绪，Platform 初始化状态检查通过。"
+    exit ;;
+
+  dev) if [ "$#" -gt 0 ]; then shift; fi ;;
+  help|-h|--help) usage; exit 0 ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+SPACE_DEV_DIR=${SPACE_DEV_DIR:-.cache/space-dev}
+case $SPACE_DEV_DIR in
+  /*) ;;
+  *) SPACE_DEV_DIR="$gateway_dir/../$SPACE_DEV_DIR" ;;
+esac
+export SPACE_DEV_DIR
+mkdir -p "$gateway_dir/.cache"
+printf '%s [Gateway dev] 正在构建 Gateway 开发版…\n' "$(date '+%Y/%m/%d %H:%M:%S')" >&2
+trap 'echo "[Gateway dev] 收到 Ctrl-C，已取消启动" >&2; exit 130' INT
+trap 'echo "[Gateway dev] 收到 SIGTERM，已取消启动" >&2; exit 143' TERM
+go -C "$gateway_dir" build -tags space_dev -o "$gateway_dir/.cache/space-gateway-dev" .
+exec "$gateway_dir/.cache/space-gateway-dev" -routes "$gateway_dir/routes.yaml" "$@"

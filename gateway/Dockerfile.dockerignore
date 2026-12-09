@@ -1,0 +1,15 @@
+**
+!shared/
+!shared/**/
+!shared/**/*.go
+!shared/go.mod
+!shared/go.sum
+!gateway/
+!gateway/*.go
+!gateway/go.mod
+!gateway/go.sum
+!gateway/internal/
+!gateway/internal/**/
+!gateway/internal/**/*.go
+!gateway/deploy/
+!gateway/deploy/entrypoint.sh

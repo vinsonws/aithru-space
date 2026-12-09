@@ -1,0 +1,64 @@
+package relay
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"log"
+	"time"
+
+	"github.com/vinsonws/aithru-space/shared/tunnel"
+)
+
+func (services Routes) Connect(ctx context.Context, p, addr string, cfg *tls.Config, hello tunnel.Message) (time.Time, error) {
+	setup, cancel := context.WithTimeout(ctx, tunnel.HandshakeTimeout)
+	defer cancel()
+	s, err := tunnel.Dial(setup, p, addr, cfg)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer s.Close()
+	stop := context.AfterFunc(ctx, func() { s.Close() })
+	defer stop()
+	ctrl, err := s.Open(setup)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer ctrl.Close()
+	deadline, _ := setup.Deadline()
+	ctrl.SetDeadline(deadline)
+	if err := tunnel.Write(ctrl, hello); err != nil {
+		return time.Time{}, err
+	}
+	m, err := tunnel.Read(ctrl)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if m.Type == "REJECT" {
+		tunnel.Write(ctrl, tunnel.Message{Type: "ACK"})
+		return time.Time{}, tunnel.ErrRejected
+	}
+	if m.Type != "READY" || m.ID == "" {
+		return time.Time{}, errors.New("invalid READY")
+	}
+	if err := tunnel.Write(ctrl, tunnel.Message{Type: "READY_ACK", ID: m.ID}); err != nil {
+		return time.Time{}, err
+	}
+	ctrl.SetDeadline(time.Time{})
+	cancel()
+	readyAt := time.Now()
+	log.Printf("online transport=%s session=%s", p, m.ID)
+	live, end := context.WithCancel(ctx)
+	defer end()
+	go func() {
+		tunnel.Respond(ctrl)
+		end()
+	}()
+	for {
+		stream, err := s.Accept(live)
+		if err != nil {
+			return readyAt, err
+		}
+		go serveStream(live, stream, services)
+	}
+}

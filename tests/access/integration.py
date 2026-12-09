@@ -1,0 +1,523 @@
+"""Start an isolated PostgreSQL, shipping Cloud/Gateway and a Platform contract fixture."""
+from datetime import datetime, timedelta, timezone
+import base64
+import concurrent.futures
+import hashlib
+import http.cookiejar
+import json
+import os
+from pathlib import Path
+import socket
+import signal
+import ssl
+import subprocess
+import tempfile
+import threading
+import time
+from contextlib import ExitStack
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, build_opener, HTTPSHandler, HTTPCookieProcessor, ProxyHandler
+import uuid
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def until(fn, seconds=20):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            value = fn()
+            if value:
+                return value
+        except (OSError, URLError):
+            pass
+        time.sleep(.08)
+    raise AssertionError("condition did not become true")
+
+
+def stop(p):
+    if p.poll() is None:
+        p.terminate()
+        p.wait(timeout=15)
+
+
+class Platform(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/api/auth/login" and body == {"identifier":"00127","password":"fixture-password"}:
+            self.answer({"refreshToken":"fixture-refresh","organizations":[{"id":self.server.org_id}]})
+        elif self.path == "/api/internal/gateway/authorize":
+            assert self.headers.get("X-Aithru-Session") == "a"*43
+            assert body == {"app":"reports","action":"reports.user.personal.report.read","context":{"type":"personal"},"activity":"interactive"}
+            self.answer({"userId":"u1","orgId":self.server.org_id})
+        elif self.path == "/api/auth/switch-org" and body == {"refreshToken":"fixture-refresh","orgId":self.server.org_id}:
+            self.answer({"accessToken":"fixture-access","organization":{"id":self.server.org_id}})
+        elif self.path == "/api/auth/restore" and body == {"orgId":self.server.org_id} and self.headers.get("Cookie") == "AITHRU_REFRESH=fixture-refresh":
+            self.answer({"currentOrg":{"id":self.server.org_id},"user":{"id":"u1"},"accessToken":"fixture-access"})
+        elif self.path == "/api/portal/apps/agent/hosted-token" and self.headers.get("Authorization") == "Bearer fixture-access":
+            self.answer({"orgId":self.server.org_id,"accessToken":"fixture-hosted-"+uuid.uuid4().hex,
+                         "expiresAt":(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat()})
+        elif self.path == "/api/auth/logout":
+            self.answer({"success": True})
+        else:
+            self.send_error(401)
+
+    def do_GET(self):
+        if self.path == "/":
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/login")
+            self.end_headers()
+        elif self.path == "/login":
+            self.answer({"page":"Platform login"})
+        elif self.path in ("/apps", "/assets/portal.js?v=123"):
+            assert "__Host-space-" not in self.headers.get("Cookie","")
+            content = b'<script src="/assets/portal.js?v=123"></script>' if self.path == "/apps" else b"/* Platform bundle */"
+            self.send_response(200)
+            self.send_header("Content-Type","text/html" if self.path=="/apps" else "text/javascript")
+            self.send_header("Content-Length",str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+        elif self.path == "/api/portal/apps/agent/proxy/v1/bot/conversation?tasks=omit&view=chat":
+            assert self.headers.get("Authorization","").startswith("Bearer fixture-hosted-")
+            assert not self.headers.get("Cookie")
+            self.answer({"data":{"conversation":None}})
+        elif self.path == "/api/system/bootstrap/status":
+            self.answer({"initialized": True, "requiresAdminSetup": False})
+        elif self.headers.get("Authorization") != "Bearer fixture-access":
+            self.send_error(401)
+        elif self.path == "/api/me":
+            self.answer({"id":"u1","displayName":"测试成员","currentOrgId":self.server.org_id,"sessionId":"s1"})
+        elif self.path == "/api/portal/apps":
+            self.answer([{"appName":"云盘"}])
+        else:
+            self.send_error(404)
+
+    def answer(self, value):
+        raw = json.dumps(value).encode()
+        self.send_response(200)
+        if self.path in ("/api/auth/login","/api/auth/restore") and self.headers.get("X-Aithru-Gateway-Login") == "true":
+            self.send_header("X-Aithru-Session","a"*43)
+        self.send_header("Content-Length",str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def log_message(self, *args):
+        pass
+
+
+def suite():
+    with ExitStack() as stack:
+        tmp = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="space-access-")))
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1",0))
+            port = sock.getsockname()[1]
+        env = dict(os.environ, SPACE_DEV_DIR=str(tmp), SPACE_DEV_PORT=str(port))
+        def launch(args,label,process_env=None):
+            log = stack.enter_context((tmp/(label+".log")).open("ab"))
+            proc = subprocess.Popen(args,env=process_env or env,cwd=ROOT,stdout=log,stderr=log)
+            stack.callback(stop,proc)
+            return proc
+        def openssl(*args):
+            subprocess.run(["openssl",*args],cwd=tmp,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        (tmp/"root.cnf").write_text("[req]\nprompt=no\ndistinguished_name=dn\nx509_extensions=ext\n[dn]\nCN=Space test CA\n[ext]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n")
+        openssl("req","-new","-x509","-nodes","-newkey","rsa:2048","-days","2","-config","root.cnf","-keyout","trust.key","-out","trust.crt")
+        (tmp/"leaf.ext").write_text("subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n")
+        def renew_leaf():
+            openssl("req","-new","-newkey","rsa:2048","-nodes","-subj","/CN=localhost","-keyout","next.key","-out","leaf.csr")
+            openssl("x509","-req","-days","1","-in","leaf.csr","-CA","trust.crt","-CAkey","trust.key","-CAcreateserial","-extfile","leaf.ext","-out","next.crt")
+            (tmp/"next.key").replace(tmp/"tls.key")
+            (tmp/"next.crt").replace(tmp/"tls.crt")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            gateway_port = sock.getsockname()[1]
+        identity_tmp = tmp / "gateway-temp"
+        identity_tmp.mkdir()
+        runner_env = dict(env, SPACE_GATEWAY_DEV_PORT=str(gateway_port), TMPDIR=str(identity_tmp))
+        runner_args = ["./gateway/scripts/run.sh", "dev"]
+        first_runner = launch(runner_args + ["-routes", ""], "auto-gateway-0", runner_env)
+        local_client = build_opener(ProxyHandler({}))
+        def local_status():
+            assert first_runner.poll() is None, (tmp / "auto-gateway-0.log").read_text()
+            with local_client.open(f"http://localhost:{gateway_port}/",timeout=2) as response:
+                return json.load(response)["gateway"] == "running"
+        until(local_status, seconds=60)
+        # Cloud and its certificate appear after the Gateway listener is ready.
+        renew_leaf()
+        dev = launch(["./cloud/scripts/run.sh","dev"],"dev")
+        context = ssl.create_default_context(cafile=str(tmp/"trust.crt"))
+        origin=f"https://localhost:{port}"
+        def browser():
+            return build_opener(ProxyHandler({}),HTTPSHandler(context=context),HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        admin,member=browser(),browser()
+        def req(client,path,data=None,want=200):
+            body=json.dumps(data).encode() if data is not None else None
+            request=Request(origin+path,data=body,headers={"Content-Type":"application/json"})
+            try:
+                response=client.open(request,timeout=8)
+            except HTTPError as error:
+                response=error
+            with response:
+                raw=response.read()
+                assert response.status==want,(path,want,response.status,raw[:120] if response.status>=400 else '')
+                if response.headers.get_content_type()=="application/json":
+                    return json.loads(raw)
+                return raw
+        def admin_page():
+            if dev.poll() is not None:
+                raise RuntimeError((tmp/"dev.log").read_text()[-2000:])
+            return req(admin,"/admin/login")
+        page = until(admin_page, seconds=180)
+        assert b'name="Login" value="admin"' in page and b'name="Password" value="123456"' in page
+        assert b'123456' not in req(member,"/login")
+        req(member,"/api/admin/state",want=401)
+        req(admin,"/api/admin/login",{"Login":"admin","Password":"123456"},204)
+        def portal_request(client,path,body=None,source=None,want=200,bearer=None):
+            headers = {"Origin":source} if source else {}
+            if bearer: headers["Authorization"] = "Bearer "+bearer
+            request = Request(origin+path, data=body, headers=headers)
+            try:
+                response = client.open(request, timeout=8)
+            except HTTPError as error:
+                response = error
+            with response:
+                assert response.status == want,(path,response.status,want)
+                return response.read()
+        with member.open(origin + "/space/apps") as anonymous_page:
+            assert anonymous_page.url == origin + "/login"
+        req(member, "/proxy", want=404)
+        req(member, "/_space/enter", want=404)
+        def enter_portal(client):
+            with client.open(origin + "/space/apps") as page:
+                assert page.url == origin + "/space/apps"
+                assert b"/assets/portal.js" in page.read()
+            assert portal_request(client,"/assets/portal.js?v=123") == b"/* Platform bundle */"
+            portal_request(client,"/space/api/auth/restore",b"{}","https://other.invalid",403)
+            assert json.loads(portal_request(client,"/space/api/auth/restore",b"{}",origin))["accessToken"] == "fixture-access"
+        def create_org(org,name=""):
+            req(admin,"/api/admin/organizations",{"Org":org,"Name":name},204)
+        def grant(org,gateway,purpose="activate",local="local-east",replaces=""):
+            return req(admin,"/api/admin/grants",{"Org":org,"Gateway":gateway,"LocalOrg":local,"Purpose":purpose,"ReplacesID":replaces})["code"]
+        def state():
+            return req(admin,"/api/admin/state")
+        # The public dev runner must create a different registered, online outlet on each start.
+        upstream=ThreadingHTTPServer(("127.0.0.1",0),Platform)
+        threading.Thread(target=upstream.serve_forever,daemon=True).start()
+        stack.callback(upstream.server_close); stack.callback(upstream.shutdown)
+        platform = f"platform=http://127.0.0.1:{upstream.server_port}"
+        create_org("new-east", "Cloud 东区")
+        new_org = next(o for o in state()["organizations"] if o["code"] == "new-east")
+        class Reports(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/api/v1/reports/report_1":
+                    assert self.headers.get("X-Aithru-User-Id") == "u1" and self.headers.get("X-Aithru-Org-Id") == upstream.org_id
+                    assert not self.headers.get("Cookie") and not self.headers.get("Authorization")
+                if self.path == "/redirect":
+                    self.send_response(302)
+                    self.send_header("Location", "/file%2Fid?sign=x%2By")
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(self.path.encode())
+
+            def log_message(self, *args):
+                pass
+
+        reports = ThreadingHTTPServer(("127.0.0.1", 0), Reports)
+        threading.Thread(target=reports.serve_forever, daemon=True).start()
+        stack.callback(reports.server_close)
+        stack.callback(reports.shutdown)
+        route_file = tmp / "routes.yaml"
+        reports_url = f"http://127.0.0.1:{reports.server_port}"
+        route_file.write_text(f"""routes:
+  - service: platform
+    path_prefix: /
+    upstream: http://127.0.0.1:{upstream.server_port}
+  - service: reports
+    path_prefix: /_apps/reports/
+    upstream: {reports_url}
+    strip_prefix: true
+    actions:
+      - method: GET
+        path: '/api/v1/reports/{{reportId}}'
+        action: reports.user.personal.report.read
+  - service: archive
+    path_prefix: /_apps/reports/archive/
+    upstream: {reports_url}
+""")
+        runs = [
+            (["-routes", ""], "devorg", None),
+            (["-routes", ""], "devorg", None),
+            (["-routes", route_file, "-org", "new-east"], "new-east", new_org["id"]),
+            (["-routes", route_file, "-org", "east-lab", "-local-org", "local-east", platform], "east-lab", "local-east"),
+            (["-routes", route_file, "-org", "east-lab", platform], "east-lab", "local-east"),
+        ]
+        gateway_ids = set()
+        credentials = set()
+        for attempt, (args, org, local_org) in enumerate(runs):
+            upstream.org_id = local_org
+            label = f"auto-gateway-{attempt}"
+            runner = first_runner if attempt == 0 else launch(runner_args + args, label, dict(runner_env, AITHRU_GATEWAY_SECRET="fixture-service") if attempt == 2 else runner_env)
+            def fresh_online():
+                assert runner.poll() is None, (tmp / (label + ".log")).read_text()
+                snapshot = state()
+                for row in snapshot["organizations"]:
+                    if row["code"] != org:
+                        continue
+                    for binding in row["bindings"]:
+                        key = snapshot["online"].get(binding["id"])
+                        if key and binding["state"] == "active" and key in binding["credentials"]:
+                            assert binding["local_org"] == (local_org or row["id"])
+                            return binding["gateway"], key
+            gateway_id, key = until(fresh_online, seconds=60)
+            assert gateway_id not in gateway_ids and key not in credentials
+            gateway_ids.add(gateway_id)
+            credentials.add(key)
+            if route_file in args:
+                lan = f"http://127.0.0.1:{gateway_port}"
+                with local_client.open(lan + "/") as page:
+                    assert page.url == lan + "/login" and json.load(page)["page"] == "Platform login"
+                direct_login = Request(lan + "/api/auth/login",
+                                       data=b'{"identifier":"00127","password":"fixture-password"}',
+                                       headers={"Content-Type":"application/json", "Origin":lan})
+                with local_client.open(direct_login) as response:
+                    assert json.load(response)["organizations"] == [{"id":local_org}]
+                with local_client.open(f"http://localhost:{gateway_port}/") as response:
+                    assert json.load(response) == {"gateway":"running"}
+                dev_member = browser()
+                req(dev_member, "/api/auth/start", {"Org": org}, 204)
+                req(dev_member, "/api/auth/login", {"Identifier":"00127", "Password":"fixture-password"}, 204)
+                profile = req(dev_member, "/api/auth/me")
+                cloud_org = next(o for o in state()["organizations"] if o["code"] == org)
+                assert profile["orgId"] == cloud_org["id"] and profile["name"] == cloud_org["name"]
+                assert profile["org"] == org and profile["apps"] == [{"appName":"云盘"}]
+                enter_portal(dev_member)
+                if attempt == 2:
+                    assert portal_request(dev_member,"/space/_apps/reports/api/v1/reports/report_1") == b"/api/v1/reports/report_1"
+                    portal_request(browser(),"/space/_apps/reports/api/v1/reports/report_1",want=401)
+                for path, expected in (
+                    ("/_apps/reports/redirect", b"/file%2Fid?sign=x%2By"),
+                    ("/_apps/reports/archive/2026?q=1", b"/_apps/reports/archive/2026?q=1"),
+                ):
+                    with local_client.open(lan + path) as response:
+                        assert response.read() == expected
+                    assert portal_request(dev_member, "/space" + path) == expected
+                portal_request(browser(), "/space/_apps/reports/", want=401)
+                hosted = json.loads(portal_request(dev_member,"/space/api/portal/apps/agent/hosted-token",
+                                                   b'{"scopes":[]}',origin,bearer="fixture-access"))["accessToken"]
+                no_cookies = browser()
+                conversation = "/space/api/portal/apps/agent/proxy/v1/bot/conversation?tasks=omit&view=chat"
+                assert "data" in json.loads(portal_request(no_cookies,conversation,bearer=hosted))
+                portal_request(no_cookies,conversation.replace("/agent/","/page/"),want=401,bearer=hosted)
+                portal_request(no_cookies,"/space/apps/private-resource",want=401,bearer=hosted)
+                portal_request(no_cookies,conversation,want=401,bearer="unregistered")
+                portal_request(dev_member,"/space/api/auth/logout",b"{}",origin,204)
+                portal_request(no_cookies,conversation,want=401,bearer=hosted)
+                portal_request(dev_member,"/assets/portal.js?v=123",want=401)
+            runner.send_signal(signal.SIGINT)
+            assert runner.wait(timeout=15) == 0
+            run_log = (tmp / (label + ".log")).read_text()
+            for event in ("local_org=", "Cloud 已签发一次性注册码", "设备身份已就绪",
+                          "online transport=wss", "收到 Ctrl-C (SIGINT)", "Cloud 隧道已关闭",
+                          "本次开发身份临时文件已清理", "内网监听器已关闭", "Gateway 已退出"):
+                assert event in run_log, event
+            if route_file in args:
+                assert "Platform 已就绪" in run_log and "上游响应 service=platform method=POST status=200" in run_log
+                assert "fixture-password" not in run_log and "fixture-refresh" not in run_log
+            assert not list(identity_tmp.glob("space-gateway-dev-*"))
+            until(lambda: key not in state()["online"].values())
+        print("PASS devorg re-enrollment with fresh identities and member login with configured Platform organizations")
+
+        def active(org):
+            row=next((o for o in state()["organizations"] if o["code"]==org),None)
+            return next((b for b in row["bindings"] if b["state"]=="active"),{}) if row else {}
+        def random_credential(org,gateway,code):
+            secret=os.urandom(32)
+            return {"Org":org,"Gateway":gateway,"Code":code,"CredentialID":str(uuid.uuid4()),"SecretDigest":hashlib.sha256(secret).hexdigest()}
+        # A single code cannot activate the wrong org, or be consumed twice.
+        req(member,"/api/admin/organizations",{"Org":"north"},want=401)
+        req(admin,"/api/admin/grants",{"Org":"north","Gateway":"north-gw","LocalOrg":"local-north","Purpose":"activate"},want=403)
+        create_org("north","公网北区")
+        north = next(o for o in state()["organizations"] if o["code"] == "north")
+        assert north["name"] == "公网北区" and not north["bindings"]
+        req(admin,"/api/admin/organizations",{"Org":"north","Name":"duplicate"},want=409)
+        code=grant("north","north-gw",local="local-north")
+        payload=random_credential("east","north-gw",code)
+        req(member,"/api/gateway/register",payload,403)
+        payload["Org"]="north"
+        def compete(_):
+            try:
+                req(browser(),"/api/gateway/register",payload,204)
+                return True
+            except AssertionError as ex:
+                assert ex.args[0][2]==403
+                return False
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            assert sorted(pool.map(compete,range(2)))==[False,True]
+        def db_value(sql):
+            socket_dir=(tmp/"postgres/postmaster.pid").read_text().splitlines()[4]
+            return subprocess.check_output(["psql","-XAt","-v","ON_ERROR_STOP=1","-h",socket_dir,"-p","5432","-U","space_dev","-d","space_test","-c",sql],text=True).strip()
+        create_org("expired")
+        expired=grant("expired","expired-gw")
+        db_value("UPDATE registration_grant SET expires_at=now()-interval '1 second' WHERE binding_id=(SELECT id FROM gateway_binding WHERE gateway_identifier='expired-gw')")
+        req(member,"/api/gateway/register",random_credential("expired","expired-gw",expired),403)
+        create_org("cancelled")
+        code_to_cancel=grant("cancelled","cancelled-gw")
+        cancelled=next(o for o in state()["organizations"] if o["code"]=="cancelled")
+        req(admin,"/api/admin/change",{"Org":"cancelled","Action":"revoke-grant","ID":cancelled["bindings"][0]["grants"][0]},204)
+        req(member,"/api/gateway/register",random_credential("cancelled","cancelled-gw",code_to_cancel),403)
+        print("PASS grant expiry and cancellation")
+        print("PASS operator-only grants, organization binding and concurrent one-time redemption")
+
+        binary=tmp/"gateway"
+        subprocess.run(["go","build","-o",binary,"."],cwd=ROOT/"gateway",check=True)
+        def gateway(exit_id,code=None,org="east"):
+            identity=tmp/(exit_id+".json")
+            args=[binary,"-cloud-url",origin,"-org",org,"-gateway-id",exit_id,"-identity-file",identity,
+                  "-ca",tmp/"trust.crt","-wss",f"localhost:{port}"]
+            if code:
+                cf=tmp/(exit_id+".code");cf.write_text(code)
+                args.extend(["-registration-code-file",cf])
+            args.append(f"platform=http://127.0.0.1:{upstream.server_port}")
+            proc=launch(args,exit_id)
+            def ready():
+                assert proc.poll() is None, (tmp/(exit_id+".log")).read_text()
+                if not identity.exists(): return False
+                key=json.loads(identity.read_text())
+                if code and key["GrantDigest"] != hashlib.sha256(base64.urlsafe_b64decode(code+'=')).hexdigest():
+                    return False
+                return key if key["ID"] in state()["online"].values() else False
+            key=until(ready)
+            assert identity.stat().st_mode & 0o077 == 0
+            return proc,key
+        create_org("east")
+        first=grant("east","east-original")
+        proc,key=gateway("east-original",first)
+        bind=active("east")["id"]
+        stop(proc)
+        # Restore the durable pre-response state. Retrying the consumed grant must
+        # authenticate the saved candidate, not register a second credential.
+        identity=tmp/"east-original.json"
+        identity.rename(tmp/"east-original.json.pending")
+        proc,recovered=gateway("east-original",first)
+        assert recovered["ID"]==key["ID"] and len(active("east")["credentials"])==1
+        stop(proc);proc,key2=gateway("east-original")
+        assert key2["ID"]==key["ID"] and active("east")["id"]==bind
+        req(member,"/api/auth/start",{"Org":"east"},204)
+        req(member,"/api/auth/login",{"Identifier":"00127","Password":"fixture-password"},204)
+        enter_portal(member)
+        me=req(member,"/api/auth/me")
+        assert me["org"]=="east" and me["apps"]==[{"appName":"云盘"}]
+        req(member,"/api/admin/state",want=401)
+        create_org("west")
+        _,west=gateway("west-gw",grant("west","west-gw",local="local-west"),org="west")
+        assert west["ID"] in state()["online"].values() and key["ID"] in state()["online"].values()
+        outsider=browser()
+        req(outsider,"/api/auth/start",{"Org":"west"},204)
+        req(outsider,"/api/auth/login",{"Identifier":"00127","Password":"fixture-password"},403)
+        req(outsider,"/api/auth/me",want=401)
+        sessions_url = "/api/admin/sessions?org=east"
+        events_url = "/api/admin/events?org=east"
+        req(member, sessions_url, want=401)
+        req(member, events_url, want=401)
+        rename = {"Action": "rename", "Org": "east", "Name": "东区运营"}
+        req(member, "/api/admin/change", rename, 401)
+        req(admin, "/api/admin/change", {**rename, "Name": "   "}, 409)
+        req(admin, "/api/admin/change", rename, 204)
+        renamed = req(member, "/api/auth/me")
+        assert renamed["orgId"] == me["orgId"] and renamed["name"] == "东区运营"
+        (original,) = req(admin, sessions_url)
+        assert set(original) == {"id", "local_user_id", "expires_at"}
+        other = browser()
+        req(other, "/api/auth/start", {"Org": "east"}, 204)
+        req(other, "/api/auth/login", {"Identifier":"00127", "Password":"fixture-password"}, 204)
+        enter_portal(other)
+        sid = next(row["id"] for row in req(admin, sessions_url) if row["id"] != original["id"])
+        revoke = {"Org":"east", "Action":"revoke-session", "ID":sid}
+        req(admin, "/api/admin/change", {**revoke, "Org":"west"}, 403)
+        req(admin, "/api/admin/change", revoke, 204)
+        assert req(admin, sessions_url) == [original]
+        req(other, "/api/auth/me", want=401)
+        portal_request(other, "/assets/portal.js?v=123", want=401)
+        events = req(admin, events_url)["events"]
+        assert all(e["org"] == "east" for e in events)
+        event = next(e for e in events if e["action"] == "revoke-session")
+        assert event["actor"] == "admin" and event["target"] == sid
+        older = req(admin, events_url + "&before=" + event["id"])["events"]
+        assert older == events[events.index(event) + 1:]
+        db_value("INSERT INTO audit_event(actor_kind,actor_id,action,org_id) SELECT 'admin','fixture','rename',id FROM organization CROSS JOIN generate_series(1,51) WHERE org_code='north'")
+        first_page = req(admin, "/api/admin/events?org=north")
+        assert len(first_page["events"]) == 50 and first_page["more"]
+        next_page = req(admin, "/api/admin/events?org=north&before=" + first_page["events"][-1]["id"])
+        assert next_page["events"] and not next_page["more"]
+        assert not {e["id"] for e in first_page["events"]}.intersection(e["id"] for e in next_page["events"])
+        scope = "/api/admin/metrics?org=east"
+        req(member, scope, want=401)
+        req(admin, "/admin/orgs/unknown-org", want=404)
+        req(admin, "/api/admin/state?org=unknown-org", want=404)
+        detail = req(admin, "/api/admin/state?org=east")
+        assert [o["code"] for o in detail["organizations"]] == ["east"]
+        assert set(detail["online"]) == {bind}
+        metrics = req(admin, scope)
+        assert metrics["sessions"] == 1 and metrics["registrations"] == 1
+        assert metrics["connects"] >= 3 and metrics["disconnects"] >= 2
+        assert set(metrics["bindings"]) == {bind}
+        assert metrics["bindings"][bind]["connects"] == metrics["connects"]
+        assert len(metrics["days"]) == 7 and sum(d["connects"] for d in metrics["days"]) == metrics["connects"]
+        db_value("INSERT INTO audit_event(occurred_at,actor_kind,actor_id,action,org_id,binding_id) SELECT now()-interval '3 days','gateway','fixture','gateway.disconnected',org_id,id FROM gateway_binding WHERE gateway_identifier='east-original'")
+        historical = req(admin, scope)
+        assert historical["disconnects"] == metrics["disconnects"]
+        assert sum(d["disconnects"] for d in historical["days"]) == 1 + sum(d["disconnects"] for d in metrics["days"])
+        assert req(admin, "/api/admin/metrics")["connects"] > metrics["connects"]
+        assert not req(admin, "/api/admin/events?org=west&binding=" + bind)["events"]
+        print("PASS scoped organization details, connection counters and seven-day history")
+        print("PASS admin rename, isolated session revocation and filtered audit pagination")
+        print("PASS simultaneous org tunnels and local member isolation")
+        print("PASS persisted gateway identity, reconnect and member authentication over WSS")
+
+        # Cloud reloads a renewed server leaf. Both clients still trust only the original CA.
+        renew_leaf()
+        assert req(member,"/api/auth/me")["org"]=="east"
+        stop(proc);proc,after_renewal=gateway("east-original")
+        assert after_renewal["ID"]==key["ID"]
+        print("PASS renewed TLS leaf, existing session and reconnect with original Gateway identity")
+        rotation=grant("east","east-original","rotate");stop(proc)
+        proc,new=gateway("east-original",rotation)
+        req(browser(),"/api/gateway/verify",{"ID":key["ID"],"Secret":key["Secret"]},403)
+        assert active("east")["id"]==bind
+        req(admin,"/api/admin/grants",{"Org":"east","Gateway":"east-new","LocalOrg":"local-east","Purpose":"activate"},409)
+        replacement=grant("east","east-new",replaces=bind);assert active("east")["id"]==bind
+        next_proc,newer=gateway("east-new",replacement)
+        assert active("east")["id"]!=bind
+        history = req(admin, "/api/admin/state?org=east")["organizations"][0]["bindings"]
+        assert any(b["id"] == bind and b["state"] == "retired" and b["retired_at"] for b in history)
+        assert req(admin, "/api/admin/events?org=east&binding=" + bind)["events"]
+        assert req(admin, "/api/admin/metrics?org=east")["registrations"] == 2
+        req(member,"/api/auth/me",want=401)
+        portal_request(member,"/assets/portal.js?v=123",want=401)
+        req(browser(),"/api/gateway/verify",{"ID":new["ID"],"Secret":new["Secret"]},403)
+        req(admin,"/api/admin/change",{"Org":"east","Action":"revoke-credential","ID":newer["ID"]},204)
+        until(lambda:newer["ID"] not in state()["online"].values())
+        until(lambda:next_proc.poll() is not None)
+        assert any(e["action"]=="revoke-credential" for e in state()["events"])
+        assert active("north")["gateway"]=="north-gw"
+        req(admin,"/api/admin/change",{"Org":"east","Action":"disable"},204)
+        req(member,"/api/auth/start",{"Org":"east"},503)
+        req(admin,"/api/admin/change",{"Org":"east","Action":"enable"},204)
+        req(member,"/api/auth/me",want=401)
+        print("PASS rotation, atomic replacement, stale user session rejection, live tunnel revocation and audit")
+
+        dev.send_signal(signal.SIGINT)
+        assert dev.wait(timeout=15) == 0
+        assert not (tmp/"postgres/postmaster.pid").exists()
+        output = (tmp/"dev.log").read_text()
+        assert "收到 Ctrl-C" in output and "PostgreSQL 已停止" in output and "Cloud 已停止" in output
+        assert "[HTTP] POST /api/admin/login → 204" in output
+        assert "fixture-password" not in output and key["Secret"] not in output
+        print("PASS dev request logs and Ctrl-C shutdown")
+
+
+
+if __name__ == "__main__":
+    suite()

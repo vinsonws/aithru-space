@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Aithru Space</title>
+    <link rel="icon" href="/static/space/space-gate.webp" />
+    <link rel="stylesheet" href="/static/space/space.css" />
+    <script defer src="/static/space/space.js"></script>
+  </head>
+  <body>
+    <div id="as-studio" lang="zh-CN">
+      <header class="top wrap">
+        <button class="word" data-nav="/" aria-label="Aithru Space 首页">
+          <span class="symbol" aria-hidden="true"></span>Aithru Space
+        </button>
+        <div class="nav">
+          <button class="about-btn" data-info>接入说明</button
+          ><button class="under" id="sp-account" data-nav="/login">
+            组织登录 ↗
+          </button>
+        </div>
+      </header>
+      <section data-view="home" hidden>
+        <div class="hero wrap">
+          <div class="hero-copy enter">
+            <h1>Space</h1>
+            <h2>从这里，进入你的组织。</h2>
+            <p>
+              用组织已有的账号，打开团队的文件、知识和日程，与 Aithru
+              助手一起工作。
+            </p>
+            <button class="primary" data-nav="/login">
+              登录我的组织 <span class="arrow" aria-hidden="true">→</span>
+            </button>
+          </div>
+          <div class="art">
+            <img class="gate" src="/static/space/space-gate.webp" alt="" />
+          </div>
+        </div>
+        <section class="explore wrap enter later">
+          <div class="explore-head"><h2>探索 Aithru 应用</h2></div>
+          <div class="index" aria-label="应用介绍">
+            <button data-app="drive" aria-pressed="true">
+              <img src="/static/space/drive.svg" alt="" />云盘</button
+            ><button data-app="knowledge" aria-pressed="false">
+              <img src="/static/space/knowledge.svg" alt="" />知识库</button
+            ><button data-app="page" aria-pressed="false">
+              <img src="/static/space/page.svg" alt="" />页面</button
+            ><button data-app="agenda" aria-pressed="false">
+              <img src="/static/space/agenda.svg" alt="" />日程</button
+            ><button data-app="agent" aria-pressed="false">
+              <img src="/static/space/agent.svg" alt="" />智能体
+            </button>
+          </div>
+          <p id="sp-desc" class="desc" aria-live="polite">
+            在云盘中归集项目文件，按组织权限查阅和分享同一份资料。
+          </p>
+        </section>
+      </section>
+      <section class="entry" data-view="login" hidden>
+        <aside class="identity">
+          <span class="mono">Aithru Space</span
+          ><img src="/static/space/space-gate.webp" alt="" />
+          <h2>组织工作空间</h2>
+        </aside>
+        <form class="formarea enter" id="member">
+          <h2>登录组织</h2>
+          <p>使用你在组织内已有的账号。</p>
+          <label
+            >组织标识<input name="org" required autocomplete="organization"
+          /></label>
+          <label
+            >邮箱或工号<input
+              name="identifier"
+              required
+              autocomplete="username" /></label
+          ><label
+            >密码<input
+              name="password"
+              type="password"
+              required
+              autocomplete="current-password"
+          /></label>
+          <label hidden id="new-password"
+            >新密码<input
+              name="newPassword"
+              type="password"
+              autocomplete="new-password"
+              minlength="8" /></label
+          ><button class="primary">进入工作空间 →</button>
+        </form>
+      </section>
+      <section data-view="ops" hidden>
+        <form class="formarea opslogin enter" id="admin-login">
+          <h2>运维登录</h2>
+          <p>使用独立的 Cloud 管理员账号。</p>
+          <label
+            >管理员账号<input
+              name="Login"{{if .}} value="admin"{{end}}
+              autocomplete="username"
+              required /></label
+          ><label
+            >密码<input
+              name="Password"{{if .}} value="{{.}}"{{end}}
+              type="password"
+              autocomplete="current-password"
+              required /></label
+          ><button class="primary">进入管理后台 →</button>
+        </form>
+      </section>
+      <section class="console" data-view="console" hidden>
+        <aside class="rail">
+          <small>Space 运维</small
+          ><button data-tab="orgs" aria-pressed="true">组织与出口</button
+          ><button data-tab="logs" aria-pressed="false">接入记录</button>
+        </aside>
+        <article class="board">
+          <a id="back-orgs" href="/admin/" hidden>← 全部组织</a>
+          <h2 id="board-title">组织与出口</h2>
+          <div id="org-pane">
+            <div id="metrics" aria-live="polite"></div>
+            <div class="tools">
+              <button id="create">创建公网组织</button
+              ><button id="refresh">刷新</button>
+            </div>
+            <div id="org-filters" class="filters">
+              <label>查找组织<input id="org-search" type="search" placeholder="名称、登录标识、组织 ID 或出口标识" /></label>
+              <label>接入状态<select id="org-status"><option value="">全部状态</option><option>在线</option><option>离线</option><option>待注册</option><option>注册码失效</option><option>尚无入口</option><option>已停用</option></select></label>
+            </div>
+            <div id="organization-list"></div>
+            <div id="binding-detail" aria-live="polite"></div>
+          </div>
+          <div id="log-pane" hidden>
+            <div class="filters"><label>组织<select id="log-org"></select></label><label id="binding-filter" hidden>入口<select id="log-binding"></select></label><button id="log-refresh">刷新记录</button></div>
+            <div id="events" aria-live="polite"></div>
+            <button id="more-events" hidden>加载更早记录</button>
+          </div>
+        </article>
+      </section>
+      <dialog id="organization-dialog">
+        <form id="organization-form">
+          <h2 id="org-dialog-title">创建公网组织</h2>
+          <label>公网组织标识<input name="Org" required pattern="[a-z0-9][a-z0-9_\-]{0,62}" /></label>
+          <label>公网组织名称<input name="Name" maxlength="150" /></label>
+          <div class="tools"><button type="button" id="cancel-organization">取消</button><button id="save-org">创建组织</button></div>
+          <p id="organization-error" role="alert"></p>
+        </form>
+      </dialog>
+      <dialog id="registration">
+        <form id="grant-form">
+          <h2 id="grant-title">创建接入入口</h2>
+          <label
+            >公网组织标识<input readonly
+              required
+              name="Org"
+              pattern="[a-z0-9][a-z0-9_\-]{0,62}" /></label
+          ><label>出口标识<input required name="Gateway" /></label
+          ><label>Platform 组织 ID（旧部署可填写原 ID）<input required name="LocalOrg" /></label
+          ><input type="hidden" name="Purpose" /><input
+            type="hidden"
+            name="ReplacesID"
+          />
+          <div class="tools">
+            <button type="button" id="cancel">取消</button
+            ><button>签发限时注册码</button>
+          </div>
+        </form>
+        <div id="grant-result" hidden>
+          <h2>已签发注册码</h2>
+          <p>15 分钟内有效，仅此处显示一次。</p>
+          <p id="admin-code"></p>
+          <button id="done">完成</button>
+        </div>
+        <p id="grant-error" role="alert"></p>
+      </dialog>
+      <div id="feedback" role="status" aria-live="polite"></div>
+      <section class="about wrap" id="sp-info" hidden>
+        <h2>组织如何接入？</h2>
+        <p>
+          组织的 Gateway 主动连接
+          Space。外出时通过组织标识找到工作空间，在办公室也可以直接打开内网地址。组织可沿用自己的本地系统和权限，无需自备公网域名。
+        </p>
+      </section>
+      <footer class="bottom wrap">
+        <button data-info>组织如何接入？</button
+        ><button data-nav="/admin/login">平台运维 ↗</button>
+      </footer>
+    </div>
+  </body>
+</html>

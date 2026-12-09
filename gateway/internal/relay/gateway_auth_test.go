@@ -1,0 +1,159 @@
+package relay
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestGatewayThreadRead(t *testing.T) {
+	handle := strings.Repeat("a", 43)
+	decision, forwarded, verdict := 0, 0, 200
+	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, secret, ok := r.BasicAuth()
+		if !ok || id != "space" || secret != "internal" || r.Method != "POST" || r.URL.Path != "/api/internal/gateway/authorize" || r.Header.Get(sessionHeader) != handle {
+			t.Error("wrong authority request")
+		}
+		var body struct {
+			App, Action, Activity string
+			Context               struct{ Type string }
+		}
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body.App != "agent" || body.Action != "agent.user.personal.agent.use" || body.Context.Type != "personal" || (body.Activity != "interactive" && body.Activity != "background") {
+			t.Errorf("wrong authorization: %+v", body)
+		}
+		decision++
+		w.WriteHeader(verdict)
+		if verdict == 200 {
+			writeTestPermit(w, "reader", "company", readWindow)
+		} else {
+			fmt.Fprint(w, `{"error":{"code":"AITHRU_AUTHZ_DENIED","message":"denied","requestId":"test"}}`)
+		}
+	}))
+	defer platform.Close()
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		forwarded++
+		if r.Header.Get("X-Aithru-User-Id") != "reader" || r.Header.Get("X-Aithru-Org-Id") != "company" || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" || r.Header.Get(sessionHeader) != "" {
+			t.Error("identity or credential isolation failed")
+		}
+		fmt.Fprint(w, r.URL.RequestURI())
+	}))
+	defer agent.Close()
+	config, err := LoadRoutes("../../routes.yaml", []string{"agent=" + agent.URL, "platform=" + platform.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes, err := AuthenticatedRoutes(config, "space", "internal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer routes.Close()
+	for _, tunnel := range []bool{false, true} {
+		for _, path := range []string{"/api/v1/threads?limit=2", "/api/v1/threads/thread_1?x=1"} {
+			req := httptest.NewRequest("GET", "http://gateway/_apps/agent"+path, nil)
+			req.Header.Set("X-Aithru-User-Id", "spoof")
+			req.Header.Set(sessionHeader, "spoof")
+			req.AddCookie(&http.Cookie{Name: sessionCookie, Value: handle})
+			req.Header.Set("Authorization", "Bearer ignored")
+			if tunnel {
+				req.Header.Set("X-Space-Member-Id", "reader")
+				req.Header.Set("X-Space-Local-Org-Id", "company")
+				req = req.WithContext(context.WithValue(req.Context(), tunnelRequest{}, true))
+			}
+			w := httptest.NewRecorder()
+			routes["platform"].handler.ServeHTTP(w, req)
+			if w.Code != 200 || w.Body.String() != path {
+				t.Fatalf("%d %s", w.Code, w.Body)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		method, path string
+		cookie       bool
+		want         int
+	}{
+		{"GET", "/api/v1/threads", false, 401}, {"GET", "/api/v1/threads/id/events", true, 403},
+		{"POST", "/api/v1/threads", true, 403}, {"GET", "/api/v1/threads/a%2Fb", true, 403},
+		{"GET", "/api/v1/threads/id", true, 403},
+	} {
+		verdict = 403
+		req := httptest.NewRequest(tc.method, "http://gateway/_apps/agent"+tc.path, nil)
+		if tc.cookie {
+			req.AddCookie(&http.Cookie{Name: sessionCookie, Value: handle})
+		}
+		w := httptest.NewRecorder()
+		routes["platform"].handler.ServeHTTP(w, req)
+		if w.Code != tc.want {
+			t.Fatalf("%s %s: %d", tc.method, tc.path, w.Code)
+		}
+	}
+	verdict = 200
+	mismatch := httptest.NewRequest("GET", "http://gateway/_apps/agent/api/v1/threads", nil)
+	mismatch = mismatch.WithContext(context.WithValue(mismatch.Context(), tunnelRequest{}, true))
+	mismatch.Header.Set("X-Space-Member-Id", "reader")
+	mismatch.Header.Set("X-Space-Local-Org-Id", "other")
+	mismatch.AddCookie(&http.Cookie{Name: sessionCookie, Value: handle})
+	blocked := httptest.NewRecorder()
+	routes["platform"].handler.ServeHTTP(blocked, mismatch)
+	if blocked.Code != 403 {
+		t.Fatal("accepted mismatched organization binding")
+	}
+	if forwarded != 4 || decision != 6 {
+		t.Fatalf("forwarded=%d decisions=%d", forwarded, decision)
+	}
+}
+
+func TestStreamRechecksAuthorityWithoutRenewingIdleSession(t *testing.T) {
+	var calls atomic.Int32
+	authority := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct{ Activity, Action string }
+		if json.NewDecoder(r.Body).Decode(&request) != nil || request.Activity != "background" || request.Action != "agent.user.personal.agent.use" {
+			t.Error("incorrect stream decision")
+		}
+		if calls.Add(1) == 1 {
+			writeTestPermit(w, "one", "org", readWindow)
+			return
+		}
+		w.WriteHeader(403)
+		fmt.Fprint(w, `{"error":{"code":"AITHRU_AUTHZ_DENIED"}}`)
+	}))
+	defer authority.Close()
+	config, err := LoadRoutes("../../routes.yaml", []string{"platform=" + authority.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := newGatewayAuth(config, "space", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var agent Route
+	for _, r := range config {
+		if r.Service == "agent" {
+			agent = r
+		}
+	}
+	req := httptest.NewRequest("GET", "/api/v1/threads/one/events/stream", nil)
+	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: strings.Repeat("a", 43)})
+	called := false
+	auth.protect(agent, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		select {
+		case <-r.Context().Done():
+		case <-time.After(8 * time.Second):
+			t.Error("revoked stream remained open")
+		}
+	})).ServeHTTP(httptest.NewRecorder(), req)
+	if !called || calls.Load() != 2 {
+		t.Fatalf("stream forwarded=%v decisions=%d", called, calls.Load())
+	}
+}
+
+func writeTestPermit(w http.ResponseWriter, user, org string, ttl time.Duration) {
+	now := time.Now().UTC()
+	json.NewEncoder(w).Encode(map[string]any{"userId": user, "orgId": org, "checkedAt": now, "validUntil": now.Add(ttl)})
+}

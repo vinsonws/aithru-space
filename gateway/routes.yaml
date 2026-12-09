@@ -1,0 +1,33 @@
+# 修改后重启 Gateway。路径前缀按最长匹配，内网与 Cloud 共用。
+routes:
+  - service: platform
+    path_prefix: /
+    upstream: http://192.168.1.26:8090
+
+  # Drive 和 Agent 使用容器网络中的服务名。宿主机运行时请换为实际可达地址。
+  - service: drive
+    path_prefix: /_apps/drive/
+    upstream: http://drive-frontend:80
+    strip_prefix: true
+
+  - service: agent
+    path_prefix: /_apps/agent/
+    upstream: http://agent-frontend:80
+    strip_prefix: true
+    actions:
+      - {method: GET, path: /api/v1/threads, cache_read: true, action: agent.user.personal.agent.use, background: true}
+      - {method: GET, path: '/api/v1/threads/{threadId}', cache_read: true, action: agent.user.personal.agent.use}
+      - {method: GET, path: '/api/v1/threads/{threadId}/subthreads', cache_read: true, action: agent.user.personal.agent.use, background: true}
+      - {method: GET, path: '/api/v1/threads/{threadId}/computer', cache_read: true, action: agent.user.personal.agent.use, background: true}
+      - {method: GET, path: '/api/v1/threads/{threadId}/events/stream', cache_read: true, action: agent.user.personal.agent.use, background: true, stream: true}
+      - {method: GET, path: '/api/v1/runs', cache_read: true, action: agent.user.personal.agent.use, background: true}
+      - {method: GET, path: '/api/v1/runs/{runId}/results', cache_read: true, action: agent.user.personal.agent.use, background: true}
+      - {method: GET, path: '/api/v1/runs/{runId}/events', cache_read: true, action: agent.user.personal.agent.use, background: true}
+      - {method: GET, path: '/api/v1/runs/{runId}/stream', cache_read: true, action: agent.user.personal.agent.use, background: true, stream: true}
+      - {method: GET, path: '/api/v1/runs/{runId}', cache_read: true, action: agent.user.personal.agent.use, background: true}
+      - {method: GET, path: '/api/v1/composer/skills', cache_read: true, action: agent.user.personal.agent.use, background: true}
+      - {method: GET, path: '/api/v1/settings/models/providers', cache_read: true, action: agent.user.personal.agent.use, personal_view: true, background: true}
+      - {method: GET, path: '/api/v1/settings/models/providers/{providerKey}/models', cache_read: true, action: agent.user.personal.agent.use, personal_view: true, background: true}
+      - {method: GET, path: '/api/v1/settings/models/default', cache_read: true, action: agent.user.personal.agent.use, personal_view: true, background: true}
+      - {method: GET, path: '/api/v1/settings/models/personal/providers', cache_read: true, action: agent.user.personal.agent.use, background: true}
+      - {method: GET, path: '/api/v1/settings/models/personal/providers/{providerKey}/models', cache_read: true, action: agent.user.personal.agent.use, background: true}

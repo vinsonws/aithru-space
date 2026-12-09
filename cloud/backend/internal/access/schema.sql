@@ -1,0 +1,52 @@
+CREATE TABLE organization (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ org_code text NOT NULL UNIQUE CHECK (org_code ~ '^[a-z0-9][a-z0-9_-]{0,62}$'),
+ display_name text NOT NULL,
+ enabled boolean NOT NULL DEFAULT true
+);
+CREATE TABLE gateway_binding (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(), org_id uuid NOT NULL REFERENCES organization,
+ gateway_identifier text NOT NULL, local_org_id text NOT NULL, state text NOT NULL CHECK(state IN ('pending','active','retired')),
+ replaces_id uuid, created_at timestamptz NOT NULL DEFAULT now(), activated_at timestamptz, retired_at timestamptz,
+ UNIQUE(org_id,id), FOREIGN KEY(org_id,replaces_id) REFERENCES gateway_binding(org_id,id)
+);
+CREATE UNIQUE INDEX one_active_exit ON gateway_binding(org_id) WHERE state='active';
+CREATE UNIQUE INDEX one_pending_exit ON gateway_binding(org_id) WHERE state='pending';
+CREATE UNIQUE INDEX enrolled_identifier ON gateway_binding(gateway_identifier) WHERE state IN ('active','pending');
+CREATE TABLE cloud_admin (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(), login_name text UNIQUE NOT NULL, password_hash text NOT NULL, enabled boolean NOT NULL DEFAULT true
+);
+CREATE TABLE registration_grant (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(), binding_id uuid NOT NULL REFERENCES gateway_binding, issued_by uuid NOT NULL REFERENCES cloud_admin,
+ purpose text NOT NULL CHECK(purpose IN ('activate','rotate')), code_digest bytea UNIQUE NOT NULL CHECK(octet_length(code_digest)=32),
+ expires_at timestamptz NOT NULL, used_at timestamptz, revoked_at timestamptz
+);
+CREATE INDEX grant_binding ON registration_grant(binding_id);
+CREATE TABLE gateway_credential (
+ id uuid PRIMARY KEY, binding_id uuid NOT NULL REFERENCES gateway_binding, auth_method text NOT NULL DEFAULT 'bearer',
+ secret_digest bytea NOT NULL CHECK(octet_length(secret_digest)=32), created_at timestamptz NOT NULL DEFAULT now(),
+ expires_at timestamptz, revoked_at timestamptz, superseded boolean NOT NULL DEFAULT false
+);
+CREATE INDEX credential_binding ON gateway_credential(binding_id);
+CREATE TABLE admin_session (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(), admin_id uuid NOT NULL REFERENCES cloud_admin, token_digest bytea UNIQUE NOT NULL,
+ expires_at timestamptz NOT NULL, revoked_at timestamptz
+);
+CREATE TABLE login_attempt (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(), binding_id uuid NOT NULL REFERENCES gateway_binding, browser_nonce_digest bytea UNIQUE NOT NULL,
+ expires_at timestamptz NOT NULL, consumed_at timestamptz
+);
+CREATE TABLE remote_session (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(), binding_id uuid NOT NULL REFERENCES gateway_binding, token_digest bytea UNIQUE NOT NULL,
+ local_user_id text NOT NULL, local_session_ref text NOT NULL, refresh_box text NOT NULL, expires_at timestamptz NOT NULL, revoked_at timestamptz
+);
+CREATE INDEX login_binding ON login_attempt(binding_id);
+CREATE INDEX remote_binding ON remote_session(binding_id);
+CREATE INDEX login_expiry ON login_attempt(expires_at);
+CREATE INDEX remote_expiry ON remote_session(expires_at);
+CREATE TABLE audit_event (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(), occurred_at timestamptz NOT NULL DEFAULT clock_timestamp(), actor_kind text NOT NULL,
+ actor_id text NOT NULL, action text NOT NULL, org_id uuid REFERENCES organization, binding_id uuid REFERENCES gateway_binding,
+ target_id text, outcome text NOT NULL DEFAULT 'success'
+);
+CREATE INDEX audit_recent ON audit_event(occurred_at DESC);

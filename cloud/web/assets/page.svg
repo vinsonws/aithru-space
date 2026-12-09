@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" role="img" aria-label="Aithru Page">
+  <mask id="pgm"><rect width="48" height="48" fill="#fff"/><path d="M16.5 23 L26.5 23" stroke="#000" stroke-width="3.2" stroke-linecap="round" fill="none"/><path d="M16.5 29 L22.5 29" stroke="#000" stroke-width="3.2" stroke-linecap="round" fill="none"/></mask>
+  <path mask="url(#pgm)" d="M16 8.5 h11.5 l9.5 9.5 V35 a4.5 4.5 0 0 1 -4.5 4.5 H16 A4.5 4.5 0 0 1 11.5 35 V13 a4.5 4.5 0 0 1 4.5 -4.5 z" fill="#06b6d4"/>
+  <path d="M31.8 9.1 H36.5 V13.8 Z" fill="#f59e0b" stroke="#f59e0b" stroke-width="1.2" stroke-linejoin="round"/>
+</svg>

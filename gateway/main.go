@@ -1,0 +1,350 @@
+// Command gateway serves local HTTP services over LAN sites and Cloud tunnels.
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/vinsonws/aithru-space/gateway/internal/enrollment"
+	"github.com/vinsonws/aithru-space/gateway/internal/relay"
+	"github.com/vinsonws/aithru-space/shared/credential"
+	"github.com/vinsonws/aithru-space/shared/tunnel"
+)
+
+type cloudConfig struct {
+	addr                     map[string]*string
+	fixed                    string
+	id, secretFile           string
+	ca, base, org, gatewayID string
+	stateFile, codeFile      string
+}
+
+// The development build supplies the default when no Cloud flags are given.
+var devTunnel func(context.Context, relay.Routes, string) error
+var devCheckPlatform func(context.Context, string) error
+var devLogf = func(string, ...any) {}
+
+func run(parent context.Context) error {
+	var cloud cloudConfig
+	cloud.addr = make(map[string]*string)
+	for _, p := range []string{"quic", "tcp", "wss"} {
+		cloud.addr[p] = flag.String(p, "", "cloud "+p+" host:port")
+	}
+	flag.StringVar(&cloud.fixed, "transport", "auto", "auto, quic, tcp or wss")
+	flag.StringVar(&cloud.id, "credential-id", "", "registered credential ID")
+	flag.StringVar(&cloud.secretFile, "secret-file", "", "file containing a base64url 32-byte secret")
+	flag.StringVar(&cloud.ca, "ca", "", "additional trusted cloud CA PEM")
+	flag.StringVar(&cloud.base, "cloud-url", "", "HTTPS registration origin")
+	flag.StringVar(&cloud.org, "org", "", "Cloud organization code (automatic dev registration defaults to devorg)")
+	flag.StringVar(&cloud.gatewayID, "gateway-id", "", "approved gateway identifier")
+	flag.StringVar(&cloud.stateFile, "identity-file", "", "private persistent gateway identity file")
+	flag.StringVar(&cloud.codeFile, "registration-code-file", "", "one-time registration or rotation code file")
+	routesFile := flag.String("routes", "", "path to Gateway routing YAML")
+	listen := flag.String("listen", "", "LAN HTTP(S) listen address")
+	cert := flag.String("cert", "", "LAN HTTPS certificate PEM")
+	key := flag.String("key", "", "LAN HTTPS private key PEM")
+	statusHost := flag.String("status-host", "", "LAN host[:port] for the Gateway status endpoint")
+	ipSite := flag.String("ip-site", "", "service to serve on the listener's own IP and port")
+	var sites []string
+	flag.Func("site", "LAN host[:port]=service (repeatable)", func(s string) error {
+		sites = append(sites, s)
+		return nil
+	})
+	flag.Parse()
+	config, err := relay.LoadRoutes(*routesFile, flag.Args())
+	if err != nil {
+		return err
+	}
+	services, err := relay.AuthenticatedRoutes(config, os.Getenv("AITHRU_GATEWAY_ID"), os.Getenv("AITHRU_GATEWAY_SECRET"))
+	if err != nil {
+		return err
+	}
+	defer services.Close()
+	if *routesFile != "" {
+		log.Printf("Gateway 已加载路由 %s", *routesFile)
+	}
+	for _, route := range config {
+		if route.PathPrefix != "" {
+			devLogf("路径路由 %s → %s strip_prefix=%t", route.PathPrefix, route.Service, route.StripPrefix)
+		}
+	}
+	ctx, stop := context.WithCancel(parent)
+	defer stop()
+	var order []string
+	for _, p := range []string{"quic", "tcp", "wss"} {
+		if *cloud.addr[p] != "" && (cloud.fixed == "auto" || cloud.fixed == p) {
+			h, _, err := net.SplitHostPort(*cloud.addr[p])
+			if err != nil || h == "" {
+				return fmt.Errorf("invalid %s endpoint", p)
+			}
+			order = append(order, p)
+		}
+	}
+	connect := func() error { return cloud.connect(ctx, services, order) }
+	explicitTunnel := cloud.hasTunnelConfig()
+	autoEnroll := devTunnel != nil && !explicitTunnel
+	if autoEnroll {
+		connect = func() error { return devTunnel(ctx, services, cloud.org) }
+	}
+	if devTunnel != nil {
+		port := os.Getenv("SPACE_GATEWAY_DEV_PORT")
+		if port == "" {
+			port = "18088"
+		}
+		if *listen == "" {
+			host := "127.0.0.1"
+			if services["platform"] != nil {
+				host = ""
+			}
+			*listen = net.JoinHostPort(host, port)
+		}
+		if *statusHost == "" {
+			_, listenPort, err := net.SplitHostPort(*listen)
+			if err != nil {
+				return err
+			}
+			*statusHost = net.JoinHostPort("localhost", listenPort)
+		}
+	}
+	if *listen != "" && *ipSite == "" && services["platform"] != nil && (devTunnel != nil || *routesFile != "") {
+		*ipSite = "platform"
+	}
+	if len(order) == 0 && !autoEnroll && (*listen == "" || explicitTunnel || cloud.org != "") {
+		return errors.New("no configured endpoint for selected transport")
+	}
+	if len(services) == 0 && (len(order) != 0 || *statusHost == "") {
+		return errors.New("supply at least one service as name=http(s)://host:port")
+	}
+	for _, route := range config {
+		if devCheckPlatform != nil && route.Service == "platform" {
+			if err := devCheckPlatform(ctx, route.Upstream); err != nil {
+				return err
+			}
+		}
+	}
+	if *listen == "" {
+		if len(sites) != 0 || *statusHost != "" || *ipSite != "" || *cert != "" || *key != "" {
+			return errors.New("LAN sites and certificates require -listen")
+		}
+		return connect()
+	}
+	handler, err := services.LANHandler(*statusHost, sites, *ipSite)
+	if err != nil {
+		return err
+	}
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+	if *cert != "" || *key != "" {
+		pair, err := tls.LoadX509KeyPair(*cert, *key)
+		if err != nil {
+			return err
+		}
+		server.TLSConfig = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
+	}
+	l, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	defer func() {
+		if err := server.Close(); err != nil {
+			log.Printf("关闭内网监听器失败: %v", err)
+		} else {
+			devLogf("内网监听器已关闭 addr=%s", l.Addr())
+		}
+	}()
+	https := server.TLSConfig != nil
+	served := make(chan error, 1)
+	go func() {
+		if https {
+			served <- server.ServeTLS(l, "", "")
+		} else {
+			served <- server.Serve(l)
+		}
+	}()
+	log.Printf("Gateway 内网入口已监听 %s，服务映射 %d 个，内网站点 %d 个", l.Addr(), len(services), len(sites))
+	for _, site := range sites {
+		devLogf("内网站点 %s", site)
+	}
+	scheme := "http"
+	if https {
+		scheme = "https"
+	}
+	if *ipSite != "" {
+		log.Printf("内网 IP 入口 %s://<Gateway-IP>:%d/ → %s", scheme, l.Addr().(*net.TCPAddr).Port, *ipSite)
+	}
+	if *statusHost != "" {
+		log.Printf("Gateway 状态 %s://%s/", scheme, *statusHost)
+	}
+	if len(order) != 0 || autoEnroll {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if err := connect(); err != nil && ctx.Err() == nil {
+				log.Printf("Cloud 隧道已停止，内网入口继续服务：%v", err)
+			}
+		}()
+		if autoEnroll {
+			// Let the fresh development identity be removed before the process exits.
+			defer func() { stop(); <-done }()
+		}
+	}
+	select {
+	case <-ctx.Done():
+		return nil
+	case err := <-served:
+		return err
+	}
+}
+
+func (c cloudConfig) hasTunnelConfig() bool {
+	return *c.addr["quic"] != "" || *c.addr["tcp"] != "" || *c.addr["wss"] != "" || c.fixed != "auto" ||
+		c.id != "" || c.secretFile != "" || c.ca != "" || c.base != "" ||
+		c.gatewayID != "" || c.stateFile != "" || c.codeFile != ""
+}
+
+func (c cloudConfig) connect(ctx context.Context, services relay.Routes, order []string) error {
+	log.Printf("正在启动 Cloud 连接，候选协议=%s，服务映射=%d", strings.Join(order, ","), len(services))
+	cfg := &tls.Config{MinVersion: tls.VersionTLS13}
+	if c.ca != "" {
+		pem, err := os.ReadFile(c.ca)
+		if err != nil {
+			return err
+		}
+		roots, err := x509.SystemCertPool()
+		if err != nil {
+			return err
+		}
+		cfg.RootCAs = roots
+		if !roots.AppendCertsFromPEM(pem) {
+			return errors.New("invalid CA file")
+		}
+	}
+	var secret string
+	if c.stateFile != "" || c.base != "" || c.codeFile != "" || c.org != "" || c.gatewayID != "" {
+		if c.id != "" || c.secretFile != "" || c.stateFile == "" || !tunnel.ValidID.MatchString(c.gatewayID) || !tunnel.ValidID.MatchString(c.org) {
+			return errors.New("specify cloud-url, org, gateway-id and identity-file together")
+		}
+		identity, err := enrollment.Enroll(ctx, cfg, c.base, c.org, c.gatewayID, c.stateFile, c.codeFile)
+		if err != nil {
+			return err
+		}
+		log.Printf("设备身份已就绪 org=%s gateway=%s credential_id=%s", identity.Org, identity.Gateway, identity.ID)
+		c.id = identity.ID
+		secret = identity.Secret
+	} else {
+		if !tunnel.ValidID.MatchString(c.id) {
+			return errors.New("invalid credential ID")
+		}
+		raw, err := os.ReadFile(c.secretFile)
+		if err != nil {
+			return err
+		}
+		secret = strings.TrimSpace(string(raw))
+		if credential.Digest(secret) == nil {
+			return errors.New("invalid device secret")
+		}
+	}
+	hello := tunnel.Message{Type: "HELLO", Version: tunnel.Version, ID: c.id, Secret: secret}
+	preferred := ""
+	delay := time.Second
+	// Give each transport one fast recovery attempt until a session stays healthy.
+	fastRetryUsed := make(map[string]bool)
+	for ctx.Err() == nil {
+		candidates := slices.Clone(order)
+		if i := slices.Index(candidates, preferred); i > 0 {
+			copy(candidates[1:i+1], candidates[:i])
+			candidates[0] = preferred
+		}
+		restartRound := false
+		var lastFailure error
+		for _, p := range candidates {
+			devLogf("正在连接 Cloud 隧道 transport=%s addr=%s", p, *c.addr[p])
+			readyAt, err := services.Connect(ctx, p, *c.addr[p], cfg, hello)
+			if ctx.Err() != nil {
+				if !readyAt.IsZero() {
+					devLogf("Cloud 隧道已关闭 transport=%s 在线时长=%s", p, time.Since(readyAt).Round(time.Millisecond))
+				}
+				return nil
+			}
+			if _, badCert := errors.AsType[*tls.CertificateVerificationError](err); badCert || errors.Is(err, tunnel.ErrRejected) {
+				return fmt.Errorf("gateway authentication (%s): %w", p, err)
+			}
+			lastFailure = fmt.Errorf("%s: %w", p, err)
+			if readyAt.IsZero() {
+				devLogf("连接尝试失败 transport=%s error=%v", p, err)
+				continue
+			}
+			log.Printf("Cloud 隧道意外断开 transport=%s 在线时长=%s error=%v", p, time.Since(readyAt).Round(time.Millisecond), err)
+			if time.Since(readyAt) >= time.Minute {
+				clear(fastRetryUsed)
+				delay = time.Second
+			}
+			if fastRetryUsed[p] {
+				devLogf("short-lived session transport=%s; trying remaining candidates", p)
+				continue
+			}
+			fastRetryUsed[p] = true
+			preferred = p
+			restartRound = true
+			break
+		}
+		if restartRound {
+			continue
+		}
+		wait := delay/2 + rand.N(delay/2)
+		log.Printf("Cloud 暂不可用，%s 后重试，最后一次连接错误=%v", wait.Round(time.Millisecond), lastFailure)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(wait):
+		}
+		delay = min(30*time.Second, delay*2)
+	}
+	return nil
+}
+
+func main() {
+	started := time.Now()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	done := make(chan error, 1)
+	go func() { done <- run(ctx) }()
+
+	var err error
+	select {
+	case err = <-done:
+	case sig := <-signals:
+		signal.Stop(signals)
+		if sig == os.Interrupt {
+			log.Print("收到 Ctrl-C (SIGINT)，正在停止 Gateway")
+		} else {
+			log.Print("收到 SIGTERM，正在停止 Gateway")
+		}
+		cancel()
+		err = <-done
+		if errors.Is(err, context.Canceled) {
+			err = nil
+		}
+	}
+	if err != nil {
+		log.Fatalf("Gateway 异常退出: %v", err)
+	}
+	log.Printf("Gateway 已退出，运行时长=%s", time.Since(started).Round(time.Millisecond))
+}
