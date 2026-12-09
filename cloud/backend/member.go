@@ -20,33 +20,41 @@ import (
 )
 
 // Only fixed Platform endpoints are called with the member's local credentials.
-func (a *activeSession) platform(ctx context.Context, path string, body any, accessToken string, out any) error {
-	var payload []byte
-	method := "GET"
-	if body != nil {
-		method = "POST"
-		var err error
-		payload, err = json.Marshal(body)
-		if err != nil {
-			return err
-		}
-	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://platform"+path, bytes.NewReader(payload))
+func (a *activeSession) platformGet(ctx context.Context, path, bearer string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://platform"+path, nil)
 	if err != nil {
 		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	_, err = a.doPlatform(req, out)
+	return err
+}
+
+func (a *activeSession) sessionCommand(ctx context.Context, path string, body map[string]string, handle string, out any) (string, error) {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", "http://platform"+path, bytes.NewReader(payload))
+	if err != nil {
+		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if accessToken != "" {
-		req.Header.Set("Authorization", "Bearer "+accessToken)
+	if handle != "" {
+		req.AddCookie(&http.Cookie{Name: "AITHRU_GATEWAY", Value: handle})
 	}
+	return a.doPlatform(req, out)
+}
+
+func (a *activeSession) doPlatform(req *http.Request, out any) (string, error) {
 	resp, err := a.transport.RoundTrip(req)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024+1))
 	if err != nil || len(data) > 1024*1024 {
-		return errors.New("invalid platform response")
+		return "", errors.New("invalid platform response")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		var failure struct {
@@ -55,14 +63,21 @@ func (a *activeSession) platform(ctx context.Context, path string, body any, acc
 		}
 		_ = json.Unmarshal(data, &failure)
 		if failure.Code == "AITHRU_AUTH_PASSWORD_CHANGE_REQUIRED" || failure.Error.Code == "AITHRU_AUTH_PASSWORD_CHANGE_REQUIRED" {
-			return errChangePassword
+			return "", errChangePassword
 		}
-		return access.ErrDenied
+		return "", access.ErrDenied
 	}
 	if out != nil {
-		return json.Unmarshal(data, out)
+		if err := json.Unmarshal(data, out); err != nil {
+			return "", err
+		}
 	}
-	return nil
+	for _, cookie := range resp.Cookies() {
+		if cookie.Name == "AITHRU_GATEWAY" {
+			return cookie.Value, nil
+		}
+	}
+	return "", nil
 }
 
 var errChangePassword = errors.New("需要修改初始密码")
@@ -90,21 +105,11 @@ func (c *cloud) startLogin(w http.ResponseWriter, r *http.Request) {
 
 type localMember struct{ ID, CurrentOrgID, SessionID, DisplayName string }
 
-func (a *activeSession) identify(ctx context.Context, refresh, org string) (localMember, string, error) {
-	var me localMember
-	var scoped struct {
-		AccessToken  string
-		Organization struct{ ID string }
-	}
-	err := a.platform(ctx, "/api/auth/switch-org", map[string]string{"refreshToken": refresh, "orgId": org}, "", &scoped)
-	if err != nil || scoped.AccessToken == "" || scoped.Organization.ID != org {
-		return me, "", access.ErrDenied
-	}
-	err = a.platform(ctx, "/api/me", nil, scoped.AccessToken, &me)
-	if err != nil || me.CurrentOrgID != org || me.ID == "" || me.SessionID == "" {
-		return me, "", access.ErrDenied
-	}
-	return me, scoped.AccessToken, nil
+type platformSession struct {
+	AccessToken, RefreshToken, SessionID string
+	User                                 struct{ ID, DisplayName string }
+	CurrentOrg                           struct{ ID string }
+	MFARequired                          bool
 }
 
 // Only the browser has the random session secret needed to decrypt the upstream logout handle.
@@ -163,16 +168,12 @@ func (c *cloud) memberLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "组织出口离线", 503)
 		return
 	}
-	var login struct {
-		RefreshToken  string
-		Organizations []struct{ ID string }
-		MFARequired   bool
-	}
+	var login platformSession
 	body := map[string]string{"identifier": v.Identifier, "password": v.Password}
 	if v.NewPassword != "" {
 		body["newPassword"] = v.NewPassword
 	}
-	err = a.platform(ctx, "/api/auth/login", body, "", &login)
+	handle, err := a.sessionCommand(ctx, "/api/auth/session/login", body, "", &login)
 	if errors.Is(err, errChangePassword) {
 		http.Error(w, "需要修改初始密码", 428)
 		return
@@ -184,31 +185,24 @@ func (c *cloud) memberLogin(w http.ResponseWriter, r *http.Request) {
 	keep := false
 	defer func() {
 		if !keep && login.RefreshToken != "" {
-			a.logout(login.RefreshToken)
+			a.logout(login.RefreshToken, handle)
 		}
 	}()
 	if login.MFARequired {
 		http.Error(w, "本地组织要求额外认证，尚未建立公网会话", 403)
 		return
 	}
-	allowed := false
-	for _, o := range login.Organizations {
-		if o.ID == target.Local {
-			allowed = true
-			break
-		}
-	}
-	if !allowed || login.RefreshToken == "" {
+	if handle == "" || login.CurrentOrg.ID != target.Local || login.User.ID == "" || login.SessionID == "" || login.RefreshToken == "" {
 		http.Error(w, "无权访问该组织", 403)
-		return
-	}
-	me, _, err := a.identify(ctx, login.RefreshToken, target.Local)
-	if err != nil {
-		appError(w, err)
 		return
 	}
 	token, d := credential.Token()
 	box, err := sealRefresh(token, login.RefreshToken)
+	if err != nil {
+		appError(w, err)
+		return
+	}
+	gatewayBox, err := sealRefresh(token, handle)
 	if err != nil {
 		appError(w, err)
 		return
@@ -225,7 +219,7 @@ func (c *cloud) memberLogin(w http.ResponseWriter, r *http.Request) {
 		err = tx.QueryRowContext(ctx, `UPDATE login_attempt l SET consumed_at=now() FROM gateway_binding b WHERE b.id=l.binding_id AND b.state='active' AND b.id=$1 AND l.browser_nonce_digest=$2 AND l.expires_at>clock_timestamp() AND l.consumed_at IS NULL RETURNING l.id`, target.Binding, nonce).Scan(&id)
 	}
 	if err == nil {
-		_, err = tx.ExecContext(ctx, "INSERT INTO remote_session(binding_id,token_digest,local_user_id,local_session_ref,refresh_box,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '8 hours')", target.Binding, d, me.ID, me.SessionID, box)
+		_, err = tx.ExecContext(ctx, "INSERT INTO remote_session(binding_id,token_digest,local_user_id,local_session_ref,refresh_box,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '8 hours')", target.Binding, d, login.User.ID, login.SessionID, box)
 	}
 	if err == nil {
 		err = tx.Commit()
@@ -237,26 +231,32 @@ func (c *cloud) memberLogin(w http.ResponseWriter, r *http.Request) {
 	keep = true
 	setCookie(w, "attempt", "", -1)
 	setCookie(w, "member", token, 28800)
+	setCookie(w, "gateway", gatewayBox, 28800)
 	w.WriteHeader(204)
 }
 
-func (a *activeSession) logout(refresh string) {
+func (a *activeSession) logout(refresh, handle string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_ = a.platform(ctx, "/api/auth/logout", map[string]string{"refreshToken": refresh}, "", nil)
+	_, err := a.sessionCommand(ctx, "/api/auth/session/logout", map[string]string{"refreshToken": refresh}, handle, nil)
+	return err
 }
 
 func (c *cloud) memberLogout(w http.ResponseWriter, r *http.Request) {
 	t := cookie(r, "member")
 	var binding, box string
-	err := c.db.QueryRowContext(r.Context(), "UPDATE remote_session SET revoked_at=now() WHERE token_digest=$1 AND revoked_at IS NULL RETURNING binding_id,refresh_box", credential.Digest(t)).Scan(&binding, &box)
+	err := c.db.QueryRowContext(r.Context(), "UPDATE remote_session SET revoked_at=coalesce(revoked_at,now()) WHERE token_digest=$1 RETURNING binding_id,refresh_box", credential.Digest(t)).Scan(&binding, &box)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		appError(w, err)
 		return
 	}
-	if a := c.session(binding); a != nil {
-		if secret, err := openRefresh(t, box); err == nil {
-			a.logout(secret)
+	if err == nil {
+		a := c.session(binding)
+		secret, err := openRefresh(t, box)
+		handle, _ := openRefresh(t, cookie(r, "gateway"))
+		if a == nil || err != nil || a.logout(secret, handle) != nil {
+			http.Error(w, "Space 会话已退出，本地会话撤销失败，请重试", 503)
+			return
 		}
 	}
 	setCookie(w, "member", "", -1)
@@ -269,8 +269,8 @@ func (c *cloud) memberMe(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	t := cookie(r, "member")
 	var target memberTarget
-	var orgID, name, uid, sid, box string
-	err := c.db.QueryRowContext(ctx, `SELECT o.id,o.org_code,b.id,b.local_org_id,o.display_name,s.local_user_id,s.local_session_ref,s.refresh_box FROM remote_session s JOIN gateway_binding b ON b.id=s.binding_id JOIN organization o ON o.id=b.org_id WHERE s.token_digest=$1 AND s.revoked_at IS NULL AND s.expires_at>now() AND b.state='active' AND o.enabled`, credential.Digest(t)).Scan(&orgID, &target.Org, &target.Binding, &target.Local, &name, &uid, &sid, &box)
+	var orgID, name string
+	err := c.db.QueryRowContext(ctx, "SELECT o.id,o.org_code,b.id,o.display_name"+activeMember, credential.Digest(t)).Scan(&orgID, &target.Org, &target.Binding, &name)
 	if err != nil {
 		http.Error(w, "请重新登录组织", 401)
 		return
@@ -280,22 +280,16 @@ func (c *cloud) memberMe(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "组织出口离线", 503)
 		return
 	}
-	refresh, err := openRefresh(t, box)
-	if err != nil {
-		appError(w, err)
-		return
-	}
-	me, bearer, err := a.identify(ctx, refresh, target.Local)
-	if err != nil || me.ID != uid || me.SessionID != sid {
-		http.Error(w, "本地登录态已失效", 401)
+	_, session, ok := c.boundPortalSession(w, r, a, t, "/api/auth/session/restore")
+	if !ok {
 		return
 	}
 	var apps []struct {
 		AppName string `json:"appName"`
 	}
-	if err = a.platform(ctx, "/api/portal/apps", nil, bearer, &apps); err != nil {
+	if err = a.platformGet(ctx, "/api/portal/apps", session.AccessToken, &apps); err != nil {
 		http.Error(w, "读取组织应用失败", 502)
 		return
 	}
-	jsonOut(w, map[string]any{"org": target.Org, "orgId": orgID, "name": name, "user": me.DisplayName, "apps": apps})
+	jsonOut(w, map[string]any{"org": target.Org, "orgId": orgID, "name": name, "user": session.User.DisplayName, "apps": apps})
 }

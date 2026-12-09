@@ -130,7 +130,11 @@ func LoadRoutes(filename string, overrides []string) ([]Route, error) {
 		if i, exists := named[name]; exists {
 			config.Routes[i].Upstream = target
 		} else {
-			config.Routes = append(config.Routes, Route{Service: name, Upstream: target})
+			route := Route{Service: name, Upstream: target}
+			if name == "platform" {
+				route.PathPrefix = "/"
+			}
+			config.Routes = append(config.Routes, route)
 		}
 	}
 	for _, route := range config.Routes {

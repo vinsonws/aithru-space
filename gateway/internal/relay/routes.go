@@ -53,10 +53,8 @@ var devLogTransport func(string, *url.URL, http.RoundTripper) http.RoundTripper
 // while preserving the forwarding headers appropriate to their entry point.
 type tunnelRequest struct{}
 
-func NewRoutes(config []Route) Routes { return buildRoutes(config, nil) }
-
-func AuthenticatedRoutes(config []Route, id, secret string) (Routes, error) {
-	auth, err := newGatewayAuth(config, id, secret)
+func NewRoutes(config []Route, platformAPI string) (Routes, error) {
+	auth, err := newGatewayAuth(config, platformAPI)
 	if err != nil {
 		return nil, err
 	}
@@ -149,15 +147,18 @@ func buildRoutes(config []Route, auth *gatewayAuth) Routes {
 					http.NotFound(w, r)
 					return
 				}
-				if auth != nil {
-					if path, ok := portalSessionPaths[r.URL.Path]; ok {
-						auth.portalSession(w, r, path)
+				if path, ok := portalSessionPaths[r.URL.Path]; ok {
+					if auth == nil {
+						ensureRequestID(w, r)
+						gatewayError(w, r, 503, "GATEWAY_AUTH_UNAVAILABLE")
 						return
 					}
-					if r.URL.Path == "/_auth/session" {
-						auth.currentSession(w, r)
-						return
-					}
+					auth.portalSession(w, r, path)
+					return
+				}
+				if auth != nil && r.URL.Path == "/_auth/session" {
+					auth.currentSession(w, r)
+					return
 				}
 				if auth != nil && r.Method == "GET" && r.URL.Path == "/api/portal/apps" && len(appPaths) > 0 {
 					paths := strings.Join(appPaths, " ")

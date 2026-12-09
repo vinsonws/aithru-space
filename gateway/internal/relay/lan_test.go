@@ -29,7 +29,10 @@ func TestLANRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	routes := NewRoutes(cfg)
+	routes, err := NewRoutes(cfg, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer routes.Close()
 	const site = "demo.local:8080=demo"
 	const status = "gateway.local:8080"

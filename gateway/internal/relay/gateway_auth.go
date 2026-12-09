@@ -32,25 +32,35 @@ func matchesPortalBinding(r *http.Request, user, org string) bool {
 
 type verifiedIdentityKey struct{}
 type gatewayAuth struct {
-	cache            readCache
-	base, id, secret string
-	client           *http.Client
+	cache  readCache
+	base   string
+	client *http.Client
 }
 
-func newGatewayAuth(routes []Route, id, secret string) (*gatewayAuth, error) {
-	if secret == "" {
-		return nil, nil
-	}
-	if id == "" {
-		id = "space"
-	}
+func newGatewayAuth(routes []Route, platformAPI string) (*gatewayAuth, error) {
 	for _, r := range routes {
 		if r.Service == "platform" && r.PathPrefix == "/" {
-			return &gatewayAuth{newReadCache(), strings.TrimRight(r.Upstream, "/") + "/api/internal/gateway", id, secret,
-				&http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+			if platformAPI == "" {
+				platformAPI = r.Upstream
+			}
+			u, err := url.Parse(platformAPI)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
+				return nil, errors.New("invalid Platform API upstream")
+			}
+			return &gatewayAuth{
+				cache:  newReadCache(),
+				base:   strings.TrimRight(platformAPI, "/") + "/api/internal/gateway",
+				client: &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+			}, nil
 		}
 	}
-	return nil, errors.New("gateway authentication requires a platform route mounted at /")
+	// A standalone tunnel can forward services without hosting a Platform portal.
+	for _, r := range routes {
+		if len(r.Actions) != 0 {
+			return nil, errors.New("gateway authorization requires a Platform route")
+		}
+	}
+	return nil, nil
 }
 
 var requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
@@ -96,7 +106,6 @@ func (a *gatewayAuth) request(r *http.Request, method, path string, body io.Read
 	if err != nil {
 		return nil, err
 	}
-	req.SetBasicAuth(a.id, a.secret)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -144,7 +153,7 @@ func (a *gatewayAuth) call(w http.ResponseWriter, r *http.Request, method, path 
 			Error struct{ Code, Message, RequestId string }
 		}
 		if (resp.StatusCode == 401 || resp.StatusCode == 403) &&
-			json.Unmarshal(data, &failure) == nil && failure.Error.Code != "" && failure.Error.Code != "AITHRU_GATEWAY_CREDENTIAL_INVALID" {
+			json.Unmarshal(data, &failure) == nil && failure.Error.Code != "" {
 			if resp.StatusCode == 401 || failure.Error.Code == "AITHRU_AUTH_USER_DISABLED" || failure.Error.Code == "AITHRU_AUTH_ORG_MEMBER_REQUIRED" {
 				a.cache.invalidateSession(browserSession(r))
 				http.SetCookie(w, gatewayCookie(r, ""))
@@ -201,7 +210,17 @@ func (a *gatewayAuth) portalSession(w http.ResponseWriter, r *http.Request, path
 		gatewayError(w, r, 503, "GATEWAY_AUTH_UNAVAILABLE")
 		return
 	}
-	if resp.StatusCode == 200 {
+	if resp.StatusCode != 200 {
+		var failure struct{ Error struct{ Code string } }
+		if json.Unmarshal(data, &failure) != nil || failure.Error.Code == "" {
+			gatewayError(w, r, 503, "GATEWAY_AUTH_UNAVAILABLE")
+			return
+		}
+		if path != "/sessions" && (resp.StatusCode == 401 || failure.Error.Code == "AITHRU_AUTH_USER_DISABLED" || failure.Error.Code == "AITHRU_AUTH_ORG_MEMBER_REQUIRED") {
+			a.cache.invalidateSession(browserSession(r))
+			http.SetCookie(w, gatewayCookie(r, ""))
+		}
+	} else {
 		handle := resp.Header.Get(sessionHeader)
 		if path == "/sessions/logout" {
 			handle = ""

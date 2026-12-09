@@ -123,7 +123,7 @@ func (a *gatewayAuth) fetchPermit(r *http.Request, k readKey, interactive bool) 
 	}
 	if resp.StatusCode != 200 {
 		var f struct{ Error struct{ Code string } }
-		if (resp.StatusCode == 401 || resp.StatusCode == 403) && json.Unmarshal(data, &f) == nil && f.Error.Code != "" && f.Error.Code != "AITHRU_GATEWAY_CREDENTIAL_INVALID" {
+		if (resp.StatusCode == 401 || resp.StatusCode == 403) && json.Unmarshal(data, &f) == nil && f.Error.Code != "" {
 			return readPermit{}, &readFailure{resp.StatusCode, f.Error.Code}
 		}
 		return readPermit{}, unavailable

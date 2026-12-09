@@ -50,6 +50,8 @@ Cloud 和 Gateway 可以按任意顺序启动。若更改 Cloud 的 `SPACE_DEV_P
 
 将每项的 `upstream` 设为 Gateway 所在机器可访问的 HTTP(S) 地址。随仓库提供的 Platform 地址是 `192.168.1.26:8090`，Drive 和 Agent 地址使用容器服务名。新服务在 `routes` 中添加一项，填写唯一的 `service`、以斜杠开头和结尾的 `path_prefix`、以及 `upstream`，保存后重启 Gateway。根路径 `/` 属于 `platform`。
 
+Platform 的 Web 入口用于页面转发。登录、会话恢复和应用授权由 Gateway 调用 Platform 后端的 `/api/internal/gateway` 接口，用户仍使用自己的 Platform 账号登录。Compose 默认通过共享 Docker 网络访问 `http://aithru-platform-backend:8080`。开发模式默认使用 `platform` 路由的上游地址；如果该地址是屏蔽内部接口的 Web 入口，需要给 Gateway 设置 `GATEWAY_PLATFORM_API_URL`，指向它能通过受信内网访问的后端。
+
 `strip_prefix: true` 会在转发请求时去掉挂载前缀；默认值 `false` 保留完整路径。子系统前端的资源地址、API 和 WebSocket 地址也应使用各自的对外前缀。经同一个 IP 和端口发布的前端共享浏览器来源，适用于互相信任的子系统。
 
 开发和普通启动脚本均支持 `-routes /path/to/routes.yaml`。一次性调试可以用 `service=URL` 覆盖同名服务的上游，路径匹配规则仍取自文件。只测试开发注册时可运行 `./gateway/scripts/run.sh dev -routes ''`，此时默认仅在回环地址提供状态页。直接运行编译后的二进制时，用 `-routes` 指定文件，用 `-listen :18088` 开启内网入口。

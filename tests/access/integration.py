@@ -45,20 +45,21 @@ def stop(p):
 class Platform(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        if self.path == "/api/auth/login" and body == {"identifier":"00127","password":"fixture-password"}:
-            self.answer({"refreshToken":"fixture-refresh","organizations":[{"id":self.server.org_id}]})
+        if self.path.startswith("/api/internal/gateway/"):
+            assert self.headers.get("Authorization") is None
+        session = {"accessToken":"fixture-access","sessionId":"s1","user":{"id":"u1","displayName":"测试成员"},"currentOrg":{"id":self.server.org_id}}
+        if self.path == "/api/internal/gateway/sessions" and body == {"identifier":"00127","password":"fixture-password"}:
+            self.answer({**session,"refreshToken":"fixture-refresh"})
         elif self.path == "/api/internal/gateway/authorize":
             assert self.headers.get("X-Aithru-Session") == "a"*43
             assert body == {"app":"reports","action":"reports.user.personal.report.read","context":{"type":"personal"},"activity":"interactive"}
             self.answer({"userId":"u1","orgId":self.server.org_id})
-        elif self.path == "/api/auth/switch-org" and body == {"refreshToken":"fixture-refresh","orgId":self.server.org_id}:
-            self.answer({"accessToken":"fixture-access","organization":{"id":self.server.org_id}})
-        elif self.path == "/api/auth/restore" and body == {"orgId":self.server.org_id} and self.headers.get("Cookie") == "AITHRU_REFRESH=fixture-refresh":
-            self.answer({"currentOrg":{"id":self.server.org_id},"user":{"id":"u1"},"accessToken":"fixture-access"})
+        elif self.path == "/api/internal/gateway/sessions/restore" and body == {} and self.headers.get("Cookie") == "AITHRU_REFRESH=fixture-refresh":
+            self.answer(session)
         elif self.path == "/api/portal/apps/agent/hosted-token" and self.headers.get("Authorization") == "Bearer fixture-access":
             self.answer({"orgId":self.server.org_id,"accessToken":"fixture-hosted-"+uuid.uuid4().hex,
                          "expiresAt":(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat()})
-        elif self.path == "/api/auth/logout":
+        elif self.path == "/api/internal/gateway/sessions/logout":
             self.answer({"success": True})
         else:
             self.send_error(401)
@@ -96,7 +97,7 @@ class Platform(BaseHTTPRequestHandler):
     def answer(self, value):
         raw = json.dumps(value).encode()
         self.send_response(200)
-        if self.path in ("/api/auth/login","/api/auth/restore") and self.headers.get("X-Aithru-Gateway-Login") == "true":
+        if self.path in ("/api/internal/gateway/sessions","/api/internal/gateway/sessions/restore"):
             self.send_header("X-Aithru-Session","a"*43)
         self.send_header("Content-Length",str(len(raw)))
         self.end_headers()
@@ -192,8 +193,8 @@ def suite():
                 assert page.url == origin + "/space/apps"
                 assert b"/assets/portal.js" in page.read()
             assert portal_request(client,"/assets/portal.js?v=123") == b"/* Platform bundle */"
-            portal_request(client,"/space/api/auth/restore",b"{}","https://other.invalid",403)
-            assert json.loads(portal_request(client,"/space/api/auth/restore",b"{}",origin))["accessToken"] == "fixture-access"
+            portal_request(client,"/space/api/auth/session/restore",b"{}","https://other.invalid",403)
+            assert json.loads(portal_request(client,"/space/api/auth/session/restore",b"{}",origin))["accessToken"] == "fixture-access"
         def create_org(org,name=""):
             req(admin,"/api/admin/organizations",{"Org":org,"Name":name},204)
         def grant(org,gateway,purpose="activate",local="local-east",replaces=""):
@@ -258,7 +259,7 @@ def suite():
         for attempt, (args, org, local_org) in enumerate(runs):
             upstream.org_id = local_org
             label = f"auto-gateway-{attempt}"
-            runner = first_runner if attempt == 0 else launch(runner_args + args, label, dict(runner_env, AITHRU_GATEWAY_SECRET="fixture-service") if attempt == 2 else runner_env)
+            runner = first_runner if attempt == 0 else launch(runner_args + args, label, runner_env)
             def fresh_online():
                 assert runner.poll() is None, (tmp / (label + ".log")).read_text()
                 snapshot = state()
@@ -278,11 +279,11 @@ def suite():
                 lan = f"http://127.0.0.1:{gateway_port}"
                 with local_client.open(lan + "/") as page:
                     assert page.url == lan + "/login" and json.load(page)["page"] == "Platform login"
-                direct_login = Request(lan + "/api/auth/login",
+                direct_login = Request(lan + "/api/auth/session/login",
                                        data=b'{"identifier":"00127","password":"fixture-password"}',
                                        headers={"Content-Type":"application/json", "Origin":lan})
                 with local_client.open(direct_login) as response:
-                    assert json.load(response)["organizations"] == [{"id":local_org}]
+                    assert json.load(response)["currentOrg"] == {"id":local_org}
                 with local_client.open(f"http://localhost:{gateway_port}/") as response:
                     assert json.load(response) == {"gateway":"running"}
                 dev_member = browser()
@@ -312,7 +313,7 @@ def suite():
                 portal_request(no_cookies,conversation.replace("/agent/","/page/"),want=401,bearer=hosted)
                 portal_request(no_cookies,"/space/apps/private-resource",want=401,bearer=hosted)
                 portal_request(no_cookies,conversation,want=401,bearer="unregistered")
-                portal_request(dev_member,"/space/api/auth/logout",b"{}",origin,204)
+                portal_request(dev_member,"/space/api/auth/session/logout",b"{}",origin,204)
                 portal_request(no_cookies,conversation,want=401,bearer=hosted)
                 portal_request(dev_member,"/assets/portal.js?v=123",want=401)
             runner.send_signal(signal.SIGINT)
@@ -380,7 +381,7 @@ def suite():
                 cf=tmp/(exit_id+".code");cf.write_text(code)
                 args.extend(["-registration-code-file",cf])
             args.append(f"platform=http://127.0.0.1:{upstream.server_port}")
-            proc=launch(args,exit_id)
+            proc=launch(args,exit_id,env)
             def ready():
                 assert proc.poll() is None, (tmp/(exit_id+".log")).read_text()
                 if not identity.exists(): return False

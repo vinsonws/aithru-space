@@ -70,7 +70,7 @@ func run(parent context.Context) error {
 	if err != nil {
 		return err
 	}
-	services, err := relay.AuthenticatedRoutes(config, os.Getenv("AITHRU_GATEWAY_ID"), os.Getenv("AITHRU_GATEWAY_SECRET"))
+	services, err := relay.NewRoutes(config, os.Getenv("GATEWAY_PLATFORM_API_URL"))
 	if err != nil {
 		return err
 	}

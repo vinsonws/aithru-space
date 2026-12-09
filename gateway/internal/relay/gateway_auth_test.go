@@ -16,8 +16,7 @@ func TestGatewayThreadRead(t *testing.T) {
 	handle := strings.Repeat("a", 43)
 	decision, forwarded, verdict := 0, 0, 200
 	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id, secret, ok := r.BasicAuth()
-		if !ok || id != "space" || secret != "internal" || r.Method != "POST" || r.URL.Path != "/api/internal/gateway/authorize" || r.Header.Get(sessionHeader) != handle {
+		if r.Header.Get("Authorization") != "" || r.Method != "POST" || r.URL.Path != "/api/internal/gateway/authorize" || r.Header.Get(sessionHeader) != handle {
 			t.Error("wrong authority request")
 		}
 		var body struct {
@@ -48,7 +47,7 @@ func TestGatewayThreadRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	routes, err := AuthenticatedRoutes(config, "space", "internal")
+	routes, err := NewRoutes(config, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +126,7 @@ func TestStreamRechecksAuthorityWithoutRenewingIdleSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	auth, err := newGatewayAuth(config, "space", "test")
+	auth, err := newGatewayAuth(config, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,4 +155,69 @@ func TestStreamRechecksAuthorityWithoutRenewingIdleSession(t *testing.T) {
 func writeTestPermit(w http.ResponseWriter, user, org string, ttl time.Duration) {
 	now := time.Now().UTC()
 	json.NewEncoder(w).Encode(map[string]any{"userId": user, "orgId": org, "checkedAt": now, "validUntil": now.Add(ttl)})
+}
+
+func TestPortalSessionUsesOnePrivateRequestPerOperation(t *testing.T) {
+	handle := strings.Repeat("a", 43)
+	for _, tc := range []struct {
+		public, private  string
+		refresh, gateway bool
+	}{
+		{"/api/auth/session/login", "/sessions", false, false},
+		{"/api/auth/session/restore", "/sessions/restore", true, false},
+		{"/api/auth/refresh", "/sessions/refresh", true, false},
+		{"/api/auth/session/logout", "/sessions/logout", true, true},
+	} {
+		t.Run(tc.private, func(t *testing.T) {
+			var calls atomic.Int32
+			platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Header.Get("Authorization") != "" || r.Method != "POST" || r.URL.RequestURI() != "/api/internal/gateway"+tc.private {
+					t.Error("incorrect upstream session request")
+				}
+				wantCookie, wantHandle := "", ""
+				if tc.refresh {
+					wantCookie = "AITHRU_REFRESH=refresh"
+				}
+				if tc.gateway {
+					wantHandle = handle
+				}
+				if r.Header.Get("Cookie") != wantCookie || r.Header.Get(sessionHeader) != wantHandle || r.Header.Get("X-Aithru-User-Id") != "" {
+					t.Error("incorrect upstream credential boundary")
+				}
+				if !tc.gateway {
+					w.Header().Set(sessionHeader, handle)
+				}
+				fmt.Fprint(w, `{"success":true}`)
+			}))
+			defer platform.Close()
+			routes, err := NewRoutes([]Route{{Service: "platform", PathPrefix: "/", Upstream: "http://unused.invalid"}}, platform.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer routes.Close()
+			req := httptest.NewRequest("POST", tc.public, strings.NewReader("{}"))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer browser")
+			req.Header.Set(sessionHeader, "browser")
+			req.Header.Set("X-Aithru-User-Id", "browser")
+			req.Header.Set("Cookie", "unrelated=x; AITHRU_REFRESH=refresh; AITHRU_GATEWAY="+handle)
+			req.Header.Set("Origin", "https://elsewhere.invalid")
+			denied := httptest.NewRecorder()
+			routes["platform"].handler.ServeHTTP(denied, req)
+			if denied.Code != 403 || calls.Load() != 0 {
+				t.Fatal("forwarded cross-origin write")
+			}
+			req.Header.Del("Origin")
+			w := httptest.NewRecorder()
+			routes["platform"].handler.ServeHTTP(w, req)
+			cookies := w.Result().Cookies()
+			if w.Code != 200 || calls.Load() != 1 || w.Header().Get(sessionHeader) != "" || len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].Name != sessionCookie {
+				t.Fatal("session operation did not complete in one call")
+			}
+			if tc.gateway && cookies[0].MaxAge >= 0 || !tc.gateway && cookies[0].Value != handle {
+				t.Fatal("incorrect session cookie")
+			}
+		})
+	}
 }

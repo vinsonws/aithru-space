@@ -24,7 +24,7 @@ func setupReads(t *testing.T, authority http.HandlerFunc) readFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	auth, err := newGatewayAuth(config, "space", "test")
+	auth, err := newGatewayAuth(config, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,8 +9,7 @@ services:
     environment:
       GATEWAY_LAN_HOST: ${GATEWAY_LAN_HOST:-}
       GATEWAY_HTTP_PORT: ${GATEWAY_HTTP_PORT:-18088}
-      AITHRU_GATEWAY_ID: ${AITHRU_GATEWAY_ID:-space}
-      AITHRU_GATEWAY_SECRET: ${AITHRU_GATEWAY_SECRET:?set the service secret configured on Platform}
+      GATEWAY_PLATFORM_API_URL: ${GATEWAY_PLATFORM_API_URL:-http://aithru-platform-backend:8080}
       GATEWAY_CLOUD_ORG: ${GATEWAY_CLOUD_ORG:-}
       GATEWAY_CLOUD_ID: ${GATEWAY_CLOUD_ID:-}
       GATEWAY_CLOUD_URL: ${GATEWAY_CLOUD_URL:-}

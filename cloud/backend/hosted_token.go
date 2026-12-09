@@ -74,7 +74,7 @@ func (c *cloud) bindHostedToken(ctx context.Context, a *activeSession, member, p
 	}
 	// Match the Platform principal used for issuance to this Space login.
 	var me localMember
-	if platformToken == "" || a.platform(ctx, "/api/me", nil, platformToken, &me) != nil || me.CurrentOrgID != issued.OrgID {
+	if platformToken == "" || a.platformGet(ctx, "/api/me", platformToken, &me) != nil || me.CurrentOrgID != issued.OrgID {
 		return errors.New("invalid Platform principal for hosted token")
 	}
 	tx, err := c.db.BeginTx(ctx, nil)
