@@ -2,7 +2,7 @@
 
 Cloud 使用 PostgreSQL 保存公网接入状态。Gateway 首版使用持久化配置和密钥文件，局域网登录继续使用本地 Aithru。首版 PostgreSQL 表和索引见[初始迁移](../../../../cloud/backend/internal/access/schema.sql)，工作台交接由第二版迁移在 `remote_session` 增加票据摘要、有效期及用票据加密的会话标识，兑换时原子清空这三项。本地测试使用[独立 PostgreSQL 集群](../../../manual/space-local-registration.md)。对应需求见[组织接入需求](README.md)。
 
-Platform 签发 hosted-token 后，Cloud 在第三版迁移新增的 `portal_app_token` 表中登记令牌的 SHA-256 摘要、对应的公网会话、应用标识和到期时间。浏览器省略 Cookie 时，仅该应用的代理路径可通过登记记录定位出口。每次仍校验会话、组织和出口状态，应用上游继续验证原始 Bearer 令牌。
+应用转发要求有效 Cloud 成员会话，并绑定对应组织和 Gateway 会话。旧版 `portal_app_token` 记录已停止读写。
 
 ## 核心关系
 

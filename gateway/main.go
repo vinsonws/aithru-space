@@ -76,11 +76,11 @@ func run(parent context.Context) error {
 	}
 	defer services.Close()
 	if *routesFile != "" {
-		log.Printf("Gateway 已加载路由 %s", *routesFile)
+		log.Printf("Loaded Gateway routes from %s", *routesFile)
 	}
 	for _, route := range config {
 		if route.PathPrefix != "" {
-			devLogf("路径路由 %s → %s strip_prefix=%t", route.PathPrefix, route.Service, route.StripPrefix)
+			devLogf("Path route prefix=%s service=%s strip_prefix=%t", route.PathPrefix, route.Service, route.StripPrefix)
 		}
 	}
 	ctx, stop := context.WithCancel(parent)
@@ -162,9 +162,9 @@ func run(parent context.Context) error {
 	defer l.Close()
 	defer func() {
 		if err := server.Close(); err != nil {
-			log.Printf("关闭内网监听器失败: %v", err)
+			log.Printf("Failed to close LAN listener: %v", err)
 		} else {
-			devLogf("内网监听器已关闭 addr=%s", l.Addr())
+			devLogf("LAN listener closed addr=%s", l.Addr())
 		}
 	}()
 	https := server.TLSConfig != nil
@@ -176,26 +176,26 @@ func run(parent context.Context) error {
 			served <- server.Serve(l)
 		}
 	}()
-	log.Printf("Gateway 内网入口已监听 %s，服务映射 %d 个，内网站点 %d 个", l.Addr(), len(services), len(sites))
+	log.Printf("Gateway listening on %s services=%d lan_sites=%d", l.Addr(), len(services), len(sites))
 	for _, site := range sites {
-		devLogf("内网站点 %s", site)
+		devLogf("LAN site %s", site)
 	}
 	scheme := "http"
 	if https {
 		scheme = "https"
 	}
 	if *ipSite != "" {
-		log.Printf("内网 IP 入口 %s://<Gateway-IP>:%d/ → %s", scheme, l.Addr().(*net.TCPAddr).Port, *ipSite)
+		log.Printf("LAN entry %s://<Gateway-IP>:%d/ service=%s", scheme, l.Addr().(*net.TCPAddr).Port, *ipSite)
 	}
 	if *statusHost != "" {
-		log.Printf("Gateway 状态 %s://%s/", scheme, *statusHost)
+		log.Printf("Gateway status %s://%s/", scheme, *statusHost)
 	}
 	if len(order) != 0 || autoEnroll {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
 			if err := connect(); err != nil && ctx.Err() == nil {
-				log.Printf("Cloud 隧道已停止，内网入口继续服务：%v", err)
+				log.Printf("Cloud tunnel stopped. LAN listener remains active: %v", err)
 			}
 		}()
 		if autoEnroll {
@@ -218,7 +218,7 @@ func (c cloudConfig) hasTunnelConfig() bool {
 }
 
 func (c cloudConfig) connect(ctx context.Context, services relay.Routes, order []string) error {
-	log.Printf("正在启动 Cloud 连接，候选协议=%s，服务映射=%d", strings.Join(order, ","), len(services))
+	log.Printf("Connecting to Cloud transports=%s services=%d", strings.Join(order, ","), len(services))
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13}
 	if c.ca != "" {
 		pem, err := os.ReadFile(c.ca)
@@ -243,7 +243,7 @@ func (c cloudConfig) connect(ctx context.Context, services relay.Routes, order [
 		if err != nil {
 			return err
 		}
-		log.Printf("设备身份已就绪 org=%s gateway=%s credential_id=%s", identity.Org, identity.Gateway, identity.ID)
+		log.Printf("Device identity ready org=%s gateway=%s credential_id=%s", identity.Org, identity.Gateway, identity.ID)
 		c.id = identity.ID
 		secret = identity.Secret
 	} else {
@@ -273,11 +273,11 @@ func (c cloudConfig) connect(ctx context.Context, services relay.Routes, order [
 		restartRound := false
 		var lastFailure error
 		for _, p := range candidates {
-			devLogf("正在连接 Cloud 隧道 transport=%s addr=%s", p, *c.addr[p])
+			devLogf("Connecting to Cloud tunnel transport=%s addr=%s", p, *c.addr[p])
 			readyAt, err := services.Connect(ctx, p, *c.addr[p], cfg, hello)
 			if ctx.Err() != nil {
 				if !readyAt.IsZero() {
-					devLogf("Cloud 隧道已关闭 transport=%s 在线时长=%s", p, time.Since(readyAt).Round(time.Millisecond))
+					devLogf("Cloud tunnel closed transport=%s uptime=%s", p, time.Since(readyAt).Round(time.Millisecond))
 				}
 				return nil
 			}
@@ -286,10 +286,10 @@ func (c cloudConfig) connect(ctx context.Context, services relay.Routes, order [
 			}
 			lastFailure = fmt.Errorf("%s: %w", p, err)
 			if readyAt.IsZero() {
-				devLogf("连接尝试失败 transport=%s error=%v", p, err)
+				devLogf("Connection attempt failed transport=%s error=%v", p, err)
 				continue
 			}
-			log.Printf("Cloud 隧道意外断开 transport=%s 在线时长=%s error=%v", p, time.Since(readyAt).Round(time.Millisecond), err)
+			log.Printf("Cloud tunnel disconnected unexpectedly transport=%s uptime=%s error=%v", p, time.Since(readyAt).Round(time.Millisecond), err)
 			if time.Since(readyAt) >= time.Minute {
 				clear(fastRetryUsed)
 				delay = time.Second
@@ -307,7 +307,7 @@ func (c cloudConfig) connect(ctx context.Context, services relay.Routes, order [
 			continue
 		}
 		wait := delay/2 + rand.N(delay/2)
-		log.Printf("Cloud 暂不可用，%s 后重试，最后一次连接错误=%v", wait.Round(time.Millisecond), lastFailure)
+		log.Printf("Cloud unavailable. Retrying in %s. Last connection error=%v", wait.Round(time.Millisecond), lastFailure)
 		select {
 		case <-ctx.Done():
 			return nil
@@ -334,9 +334,9 @@ func main() {
 	case sig := <-signals:
 		signal.Stop(signals)
 		if sig == os.Interrupt {
-			log.Print("收到 Ctrl-C (SIGINT)，正在停止 Gateway")
+			log.Print("Received Ctrl-C (SIGINT). Stopping Gateway")
 		} else {
-			log.Print("收到 SIGTERM，正在停止 Gateway")
+			log.Print("Received SIGTERM. Stopping Gateway")
 		}
 		cancel()
 		err = <-done
@@ -345,7 +345,7 @@ func main() {
 		}
 	}
 	if err != nil {
-		log.Fatalf("Gateway 异常退出: %v", err)
+		log.Fatalf("Gateway exited with an error: %v", err)
 	}
-	log.Printf("Gateway 已退出，运行时长=%s", time.Since(started).Round(time.Millisecond))
+	log.Printf("Gateway exited uptime=%s", time.Since(started).Round(time.Millisecond))
 }

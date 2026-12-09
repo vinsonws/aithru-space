@@ -1,4 +1,4 @@
-# 修改后重启 Gateway。路径前缀按最长匹配，内网与 Cloud 共用。
+# 修改后重启 Gateway。内网 Gateway 与 Cloud 在入口去掉 /space，以下路径按最长前缀匹配。
 routes:
   - service: platform
     path_prefix: /

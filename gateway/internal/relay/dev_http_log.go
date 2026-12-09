@@ -16,7 +16,7 @@ type loggedTransport struct {
 
 func init() {
 	devLogTransport = func(service string, u *url.URL, upstream http.RoundTripper) http.RoundTripper {
-		log.Printf("已配置上游 service=%s origin=%s://%s", service, u.Scheme, u.Host)
+		log.Printf("Configured upstream service=%s origin=%s://%s", service, u.Scheme, u.Host)
 		return loggedTransport{service, upstream}
 	}
 }
@@ -27,9 +27,9 @@ func (t loggedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.upstream.RoundTrip(req)
 	elapsed := time.Since(started).Round(time.Millisecond)
 	if err != nil {
-		log.Printf("上游请求失败 service=%s method=%s error_type=%T 耗时=%s", t.service, req.Method, err, elapsed)
+		log.Printf("Upstream request failed service=%s method=%s error_type=%T elapsed=%s", t.service, req.Method, err, elapsed)
 	} else {
-		log.Printf("上游响应 service=%s method=%s status=%d 响应头耗时=%s", t.service, req.Method, resp.StatusCode, elapsed)
+		log.Printf("Upstream response service=%s method=%s status=%d response_header_time=%s", t.service, req.Method, resp.StatusCode, elapsed)
 	}
 	return resp, err
 }

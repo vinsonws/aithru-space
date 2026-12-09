@@ -36,6 +36,10 @@ func (c *cloud) siteHandler(control http.Handler) http.Handler {
 			return
 		}
 		switch {
+		case r.URL.EscapedPath() == "/space":
+			dest := *r.URL
+			dest.Path = "/space/"
+			http.Redirect(w, r, dest.RequestURI(), http.StatusPermanentRedirect)
 		case strings.HasPrefix(r.URL.EscapedPath(), "/space/"):
 			workspace.ServeHTTP(w, r)
 		case strings.HasPrefix(r.URL.EscapedPath(), "/assets/"):
@@ -57,6 +61,15 @@ func (c *cloud) portal(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "请通过 Space 管理登录会话", http.StatusForbidden)
 		return
 	}
+	if r.URL.Path == "/login" || strings.HasPrefix(r.URL.Path, "/login/") {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
 	origin := r.Header.Get("Origin")
 	site := r.Header.Get("Sec-Fetch-Site")
 	changesState := r.Method != http.MethodGet && r.Method != http.MethodHead
@@ -75,22 +88,16 @@ func (c *cloud) portal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := cookie(r, "member")
-	app, operation := hostedRoute(r.URL)
-	bearer := bearerToken(r.Header.Get("Authorization"))
 	type portalBinding struct{ id, org, user string }
 	resolveBinding := func(ctx context.Context) (portalBinding, error) {
 		var target portalBinding
-		if token == "" && operation == "proxy" && bearer != "" {
-			err := c.db.QueryRowContext(ctx, hostedBindingSQL, hostedDigest(bearer), app).Scan(&target.id)
-			return target, err
-		}
 		err := c.db.QueryRowContext(ctx, "SELECT b.id, b.local_org_id, s.local_user_id"+activeMember, credential.Digest(token)).Scan(&target.id, &target.org, &target.user)
 		return target, err
 	}
 	target, err := resolveBinding(r.Context())
 	binding := target.id
-	if errors.Is(err, sql.ErrNoRows) || r.URL.Path == "/login" {
-		if r.Method == "GET" && (r.Header.Get("Sec-Fetch-Mode") == "navigate" || r.URL.Path == "/apps" || r.URL.Path == "/login") {
+	if errors.Is(err, sql.ErrNoRows) {
+		if r.Method == "GET" && (r.Header.Get("Sec-Fetch-Mode") == "navigate" || r.URL.Path == "/apps") {
 			http.Redirect(w, r, "/login", 303)
 		} else {
 			http.Error(w, "请重新登录组织", 401)
@@ -146,7 +153,6 @@ func (c *cloud) portal(w http.ResponseWriter, r *http.Request) {
 		}()
 		r = r.WithContext(ctx)
 	}
-	issue := r.Method == http.MethodPost && operation == "hosted-token"
 	cookies := r.Cookies()
 	proxy := httputil.ReverseProxy{Transport: a.transport, Rewrite: func(p *httputil.ProxyRequest) {
 		p.Out.URL.Scheme = "http"
@@ -172,15 +178,7 @@ func (c *cloud) portal(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		p.Out.Header.Del("X-Real-IP")
-		if issue {
-			p.Out.Header.Set("Accept-Encoding", "identity")
-		}
 	}, ModifyResponse: func(resp *http.Response) error {
-		if issue && resp.StatusCode == http.StatusOK {
-			if err := c.bindHostedToken(r.Context(), a, token, bearer, app, resp); err != nil {
-				return err
-			}
-		}
 		// Gateway normalizes same-upstream redirects to root-relative paths.
 		if loc, err := url.Parse(resp.Header.Get("Location")); err == nil && loc.Scheme == "" && loc.Host == "" &&
 			strings.HasPrefix(loc.EscapedPath(), "/") && !strings.HasPrefix(loc.EscapedPath(), "//") && loc.Path != "/login" {
@@ -260,7 +258,6 @@ func (c *cloud) boundPortalSession(w http.ResponseWriter, r *http.Request, a *ac
 		return nil, session, false
 	}
 	var next string
-	_ = json.Unmarshal(data["refreshToken"], &next)
 	for _, ck := range resp.Cookies() {
 		if ck.Name == "AITHRU_REFRESH" && ck.Value != "" {
 			next = ck.Value

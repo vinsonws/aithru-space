@@ -72,12 +72,18 @@ func (a *activeSession) doPlatform(req *http.Request, out any) (string, error) {
 			return "", err
 		}
 	}
+	var handle string
 	for _, cookie := range resp.Cookies() {
+		if cookie.Name == "AITHRU_REFRESH" {
+			if login, ok := out.(*platformSession); ok {
+				login.RefreshToken = cookie.Value
+			}
+		}
 		if cookie.Name == "AITHRU_GATEWAY" {
-			return cookie.Value, nil
+			handle = cookie.Value
 		}
 	}
-	return "", nil
+	return handle, nil
 }
 
 var errChangePassword = errors.New("需要修改初始密码")

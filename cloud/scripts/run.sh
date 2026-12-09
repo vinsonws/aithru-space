@@ -28,42 +28,42 @@ cleanup() {
   trap - EXIT
   trap '' INT TERM
   if [ -n "$cloudpid" ]; then
-    log "正在停止 Cloud（PID ${cloudpid}）…"
+    log "Stopping Cloud (PID ${cloudpid})..."
     kill "$cloudpid" 2>/dev/null || true
     wait "$cloudpid" 2>/dev/null || true
-    log "Cloud 已停止。"
+    log "Cloud stopped."
   fi
   if [ -n "$sock" ]; then
     # A different dev instance can already own this data directory.
     if [ "$(sed -n '5p' "$state/postgres/postmaster.pid" 2>/dev/null)" = "$sock" ]; then
-      log "正在停止测试 PostgreSQL…"
+      log "Stopping development PostgreSQL..."
       if "$pgbin/pg_ctl" -w -D "$state/postgres" -m fast stop >/dev/null; then
-        log "PostgreSQL 已停止，数据保留在 $state/postgres"
+        log "PostgreSQL stopped. Data saved in $state/postgres"
       else
-        log "停止 PostgreSQL 失败，详情见 $state/postgres.log"
+        log "Failed to stop PostgreSQL. See $state/postgres.log"
         status=1
       fi
     fi
     rmdir "$sock" || status=1
   fi
-  log "开发脚本退出（状态码 ${status}）。"
+  log "Development script exited with status ${status}."
   exit "$status"
 }
 trap cleanup EXIT
-trap 'printf "\n" >&2; log "收到 Ctrl-C（SIGINT），开始关闭。"; exit 0' INT
-trap 'log "收到 SIGTERM，开始关闭。"; exit 0' TERM
+trap 'printf "\n" >&2; log "Received Ctrl-C (SIGINT). Shutting down."; exit 0' INT
+trap 'log "Received SIGTERM. Shutting down."; exit 0' TERM
 
-log "准备测试 PostgreSQL，数据目录 $state/postgres"
+log "Preparing development PostgreSQL in $state/postgres"
 pgbin=$(python3 cloud/scripts/dev_postgres.py "$PWD/.cache/space-postgres" "$state/postgres")
 sock=$(mktemp -d /tmp/space-pg.XXXXXXXX)
-log "正在启动测试 PostgreSQL，数据库日志 $state/postgres.log"
+log "Starting development PostgreSQL. Log file: $state/postgres.log"
 # Finish the short startup before the parent handles Ctrl-C and stops the cluster.
 (trap '' INT TERM; exec "$pgbin/pg_ctl" -w -D "$state/postgres" -l "$state/postgres.log" \
   -o "-k $sock -c listen_addresses='' -p 5432 -c shared_buffers=16MB -c max_connections=32" start >/dev/null)
-log "测试数据库 space_test 已就绪。"
+log "Development database space_test is ready."
 export PGHOST="$sock" PGPORT=5432 PGUSER=space_dev
 if [ ! -s "$state/tls.crt" ]; then
-  log "生成 localhost 开发证书…"
+  log "Generating a development certificate for localhost..."
   cat >"$state/tls.cnf" <<'CERT'
 [req]
 prompt=no
@@ -77,15 +77,15 @@ basicConstraints=critical,CA:TRUE
 CERT
   openssl req -x509 -newkey rsa:2048 -nodes -days 365 -config "$state/tls.cnf" -keyout "$state/tls.key" -out "$state/tls.crt" 2>"$state/tls.log"
 fi
-log "使用开发证书 $state/tls.crt"
+log "Using development certificate $state/tls.crt"
 export SPACE_PUBLIC_URL=${SPACE_PUBLIC_URL:-"https://localhost:$port"}
 export SPACE_DATABASE_URL='dbname=space_test sslmode=disable'
-log "正在构建 Cloud 开发版…"
+log "Building Cloud for development..."
 go -C cloud build -tags space_dev -o "$state/space-cloud" ./backend
-log "正在启动 Cloud，首页 https://localhost:$port/ ，管理登录 https://localhost:$port/admin/login"
+log "Starting Cloud at https://localhost:$port/ (admin login: https://localhost:$port/admin/login)"
 "$state/space-cloud" -wss "127.0.0.1:$port" -cert "$state/tls.crt" -key "$state/tls.key" &
 cloudpid=$!
 if wait "$cloudpid"; then status=0; else status=$?; fi
 cloudpid=
-log "Cloud 进程已退出（状态码 ${status}）。"
+log "Cloud process exited with status ${status}."
 exit "$status"

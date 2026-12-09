@@ -26,7 +26,7 @@
 ./gateway/scripts/run.sh dev -org east platform=http://127.0.0.1:18080
 ```
 
-**局域网登录。** 局域网用户打开 `http://Gateway的内网IP:18088/` 即可进入原有的 Platform 登录页，直接使用成员账号。页面、静态资源和登录 API 均经 Gateway 转发，Cloud 离线时仍可使用。开发进程默认监听所有接口；需要指定端口时设置 `SPACE_GATEWAY_DEV_PORT`。本机状态页仍可通过 `http://localhost:18088/` 访问。
+**局域网登录。** 局域网用户打开 `http://Gateway的内网IP:18088/` 进入 Gateway 首页，点击“进入工作台”打开 `/space/apps`。也可以直接在 `/space/login` 使用原有 Platform 成员账号登录。页面、静态资源和登录 API 均经 Gateway 转发，Cloud 离线时仍可使用。开发进程默认监听所有接口；需要指定端口时设置 `SPACE_GATEWAY_DEV_PORT`。本机状态页仍可通过 `http://localhost:18088/` 访问。
 
 配置了 Platform 上游时，Gateway 会在启动时请求该地址下的 `/api/system/bootstrap/status`。接口须在 3 秒内返回 HTTP 200 并确认 Platform 已完成初始化。检查失败时，终端显示原因，启动在注册出口前结束。
 
@@ -44,11 +44,11 @@ Cloud 和 Gateway 可以按任意顺序启动。若更改 Cloud 的 `SPACE_DEV_P
 
 | 浏览器路径示例 | 匹配服务 | 上游收到的路径 |
 | --- | --- | --- |
-| `/login` | Platform | `/login` |
-| `/_apps/drive/files?folder=1` | Drive | `/files?folder=1` |
-| `/_apps/agent/chat` | Agent | `/chat` |
+| `/space/login` | Platform | `/login` |
+| `/space/_apps/drive/files?folder=1` | Drive | `/files?folder=1` |
+| `/space/_apps/agent/chat` | Agent | `/chat` |
 
-将每项的 `upstream` 设为 Gateway 所在机器可访问的 HTTP(S) 地址。随仓库提供的 Platform 地址是 `192.168.1.26:8090`，Drive 和 Agent 地址使用容器服务名。新服务在 `routes` 中添加一项，填写唯一的 `service`、以斜杠开头和结尾的 `path_prefix`、以及 `upstream`，保存后重启 Gateway。根路径 `/` 属于 `platform`。
+将每项的 `upstream` 设为 Gateway 所在机器可访问的 HTTP(S) 地址。随仓库提供的 Platform 地址是 `192.168.1.26:8090`，Drive 和 Agent 地址使用容器服务名。新服务在 `routes` 中添加一项，填写唯一的 `service`、以斜杠开头和结尾的 `path_prefix`、以及 `upstream`，保存后重启 Gateway。内网 Gateway 和公网 Cloud 各自在入口剥离一次 `/space`，因此路由表中的 `/` 仍属于 `platform`。
 
 Platform 的 Web 入口用于页面转发。登录、会话恢复和应用授权由 Gateway 调用 Platform 后端的 `/api/internal/gateway` 接口，用户仍使用自己的 Platform 账号登录。Compose 默认通过共享 Docker 网络访问 `http://aithru-platform-backend:8080`。开发模式默认使用 `platform` 路由的上游地址；如果该地址是屏蔽内部接口的 Web 入口，需要给 Gateway 设置 `GATEWAY_PLATFORM_API_URL`，指向它能通过受信内网访问的后端。
 
@@ -82,7 +82,7 @@ Platform 的 Web 入口用于页面转发。登录、会话恢复和应用授权
 
 组织成员在 `/login` 输入 org 和本地账号，登录后直接进入同域 `/space/apps`。开发地址为 `https://localhost:18443/space/apps`，公网默认地址为 `https://space.ailink.work/space/apps`。入口反向代理保留 Host 并支持 WebSocket Upgrade。使用 `SPACE_PUBLIC_URL` 指定部署的 HTTPS 来源。
 
-部署时同时更新 Cloud 和支持 `/space` 基础路径的 Platform 前端。Cloud 把 `/space/apps` 经当前组织的 Gateway 转发到 Platform 的 `/apps`，Platform 的 API 从 `/space/api/` 访问。Platform 构建文件使用 `/assets/`，Cloud 自身的资源使用 `/static/space/`。内网通过 Gateway 直接访问时仍使用 `/apps`。
+部署时同时更新 Cloud 和支持 `/space` 基础路径的 Platform 前端。Cloud 把 `/space/apps` 经当前组织的 Gateway 转发到 Platform 的 `/apps`，Platform 的 API 从 `/space/api/` 访问。Platform 构建文件使用 `/assets/`，Cloud 自身的资源使用 `/static/space/`。内网通过 Gateway 访问同样使用 `/space/apps`。
 
 Cloud 管理页面与各组织的工作台共享浏览器来源。仅发布由平台方信任的套件前端。Cloud 会过滤转发给上游的请求 Cookie 和上游写回的 Cookie，以保留 Space 会话的控制权。
 

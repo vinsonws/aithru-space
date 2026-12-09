@@ -385,7 +385,7 @@ func run() error {
 			return fmt.Errorf("listen HTTPS/WSS: %w", err)
 		}
 		go func() { errs <- ws.ServeTLS(listener, "", "") }()
-		log.Printf("[Cloud] HTTPS/WSS 已监听 %s", listener.Addr())
+		log.Printf("[Cloud] Listening for HTTPS/WSS on %s", listener.Addr())
 	}
 	httpServer := &http.Server{Addr: *ingress, Handler: c, ReadHeaderTimeout: tunnel.HandshakeTimeout}
 	defer httpServer.Close()

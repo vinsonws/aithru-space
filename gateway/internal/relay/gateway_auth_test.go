@@ -188,7 +188,7 @@ func TestPortalSessionUsesOnePrivateRequestPerOperation(t *testing.T) {
 				if !tc.gateway {
 					w.Header().Set(sessionHeader, handle)
 				}
-				fmt.Fprint(w, `{"success":true}`)
+				fmt.Fprint(w, `{"success":true,"refreshToken":"private-refresh"}`)
 			}))
 			defer platform.Close()
 			routes, err := NewRoutes([]Route{{Service: "platform", PathPrefix: "/", Upstream: "http://unused.invalid"}}, platform.URL)
@@ -212,12 +212,25 @@ func TestPortalSessionUsesOnePrivateRequestPerOperation(t *testing.T) {
 			w := httptest.NewRecorder()
 			routes["platform"].handler.ServeHTTP(w, req)
 			cookies := w.Result().Cookies()
-			if w.Code != 200 || calls.Load() != 1 || w.Header().Get(sessionHeader) != "" || len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].Name != sessionCookie {
+			if w.Code != 200 || strings.Contains(w.Body.String(), "refreshToken") || calls.Load() != 1 || w.Header().Get(sessionHeader) != "" || len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].Name != sessionCookie {
 				t.Fatal("session operation did not complete in one call")
 			}
 			if tc.gateway && cookies[0].MaxAge >= 0 || !tc.gateway && cookies[0].Value != handle {
 				t.Fatal("incorrect session cookie")
 			}
 		})
+	}
+}
+
+func TestUnmappedBrowserAPIRejectsPreviouslyIssuedBearer(t *testing.T) {
+	r := httptest.NewRequest("POST", "/api/v1/threads/one/runs", nil)
+	r.Header.Set("Authorization", "Bearer old-user-credential")
+	r.AddCookie(&http.Cookie{Name: sessionCookie, Value: strings.Repeat("a", 43)})
+	w := httptest.NewRecorder()
+	new(gatewayAuth).protect(Route{Service: "agent"}, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Fatal("unmapped operation reached Agent")
+	})).ServeHTTP(w, r)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("unexpected status %d", w.Code)
 	}
 }

@@ -20,11 +20,11 @@ func checkConfiguredPlatform(ctx context.Context, base string) error {
 		return err
 	}
 	started := time.Now()
-	log.Printf("检查 Platform GET %s (超时 3s)", endpoint)
+	log.Printf("Checking Platform readiness: GET %s (timeout 3s)", endpoint)
 	if err := checkPlatformReady(ctx, endpoint); err != nil {
-		return fmt.Errorf("Platform 就绪检查失败 %s: %w", endpoint, err)
+		return fmt.Errorf("Platform readiness check failed for %s: %w", endpoint, err)
 	}
-	log.Printf("Platform 已就绪 %s，HTTP 200，初始化完成，耗时=%s", base, time.Since(started).Round(time.Millisecond))
+	log.Printf("Platform ready at %s: HTTP 200, initialization complete, elapsed=%s", base, time.Since(started).Round(time.Millisecond))
 	return nil
 }
 
@@ -54,10 +54,10 @@ func checkPlatformReady(ctx context.Context, endpoint string) error {
 	}
 	var status struct{ Initialized, RequiresAdminSetup *bool }
 	if len(body) > maxBody || json.Unmarshal(body, &status) != nil || status.Initialized == nil || status.RequiresAdminSetup == nil {
-		return errors.New("响应缺少有效的 Platform 初始化状态")
+		return errors.New("response does not contain a valid Platform initialization status")
 	}
 	if !*status.Initialized || *status.RequiresAdminSetup {
-		return errors.New("Platform 尚未完成初始化")
+		return errors.New("Platform initialization is incomplete")
 	}
 	return nil
 }

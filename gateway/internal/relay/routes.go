@@ -67,7 +67,7 @@ func buildRoutes(config []Route, auth *gatewayAuth) Routes {
 	var appPaths []string
 	for _, route := range config {
 		if len(route.Actions) > 0 && route.PathPrefix == "/_apps/"+route.Service+"/" {
-			appPaths = append(appPaths, "/apps/"+route.Service)
+			appPaths = append(appPaths, "/space/apps/"+route.Service)
 			if auth != nil {
 				mux.HandleFunc("GET /_auth/apps/"+route.Service+"/reads", func(w http.ResponseWriter, _ *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
@@ -122,7 +122,7 @@ func buildRoutes(config []Route, auth *gatewayAuth) Routes {
 			proxy.Transport = devLogTransport(route.Service, u, s.transport)
 		}
 		wrap := func(h http.Handler) http.Handler {
-			if auth != nil && len(route.Actions) > 0 {
+			if auth != nil && (len(route.Actions) > 0 || strings.HasPrefix(route.PathPrefix, "/_apps/")) {
 				return auth.protect(route, h)
 			}
 			return h
@@ -161,11 +161,7 @@ func buildRoutes(config []Route, auth *gatewayAuth) Routes {
 					return
 				}
 				if auth != nil && r.Method == "GET" && r.URL.Path == "/api/portal/apps" && len(appPaths) > 0 {
-					paths := strings.Join(appPaths, " ")
-					if r.Context().Value(tunnelRequest{}) != nil {
-						paths = "/space" + strings.ReplaceAll(paths, " ", " /space")
-					}
-					w.Header().Set("X-Aithru-App-Paths", paths)
+					w.Header().Set("X-Aithru-App-Paths", strings.Join(appPaths, " "))
 				}
 				mux.ServeHTTP(w, r)
 			})
@@ -195,7 +191,7 @@ func redirectToMount(upstream *url.URL, prefix string) func(*http.Response) erro
 		if loc.Host != "" {
 			upstreamHost := strings.EqualFold(loc.Host, upstream.Host) && (loc.Scheme == "" || loc.Scheme == upstream.Scheme)
 			// LAN forwards the browser Host, which apps can use to build redirects.
-			entryHost := prefix != "" && resp.Request != nil && strings.EqualFold(loc.Host, resp.Request.Host) &&
+			entryHost := resp.Request != nil && strings.EqualFold(loc.Host, resp.Request.Host) &&
 				(loc.Scheme == "" || loc.Scheme == resp.Request.Header.Get("X-Forwarded-Proto"))
 			if !upstreamHost && !entryHost {
 				return nil

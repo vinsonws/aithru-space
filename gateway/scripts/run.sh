@@ -15,7 +15,8 @@ Development:
   SPACE_DEV_PORT and SPACE_DEV_DIR select the Cloud port and certificate directory.
   Default status URL: http://localhost:18088/
   Routes default to gateway/routes.yaml. Use -routes <file> to override, or -routes '' for registration only.
-  For Platform login, open http://<Gateway-IP>:18088/ for Platform login.
+  Gateway home: http://<Gateway-IP>:18088/
+  Platform login: http://<Gateway-IP>:18088/space/login
   SPACE_GATEWAY_DEV_PORT overrides the port.
   Default Cloud login code: devorg. New outlets use the Cloud organization UUID.
   Platform login: ./gateway/scripts/run.sh dev -org east platform=http://127.0.0.1:18080
@@ -45,7 +46,7 @@ case ${1:-dev} in
     compose config --quiet
     compose up --build -d --force-recreate --wait --wait-timeout 60
     compose ps
-    echo "Gateway 内网转发已就绪，Platform 初始化状态检查通过。"
+    echo "Gateway LAN forwarding is ready. Platform initialization check passed."
     exit ;;
 
   dev) if [ "$#" -gt 0 ]; then shift; fi ;;
@@ -60,8 +61,8 @@ case $SPACE_DEV_DIR in
 esac
 export SPACE_DEV_DIR
 mkdir -p "$gateway_dir/.cache"
-printf '%s [Gateway dev] 正在构建 Gateway 开发版…\n' "$(date '+%Y/%m/%d %H:%M:%S')" >&2
-trap 'echo "[Gateway dev] 收到 Ctrl-C，已取消启动" >&2; exit 130' INT
-trap 'echo "[Gateway dev] 收到 SIGTERM，已取消启动" >&2; exit 143' TERM
+printf '%s [Gateway dev] Building Gateway for development...\n' "$(date '+%Y/%m/%d %H:%M:%S')" >&2
+trap 'echo "[Gateway dev] Received Ctrl-C. Startup canceled." >&2; exit 130' INT
+trap 'echo "[Gateway dev] Received SIGTERM. Startup canceled." >&2; exit 143' TERM
 go -C "$gateway_dir" build -tags space_dev -o "$gateway_dir/.cache/space-gateway-dev" .
 exec "$gateway_dir/.cache/space-gateway-dev" -routes "$gateway_dir/routes.yaml" "$@"

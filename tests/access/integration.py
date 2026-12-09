@@ -56,9 +56,6 @@ class Platform(BaseHTTPRequestHandler):
             self.answer({"userId":"u1","orgId":self.server.org_id})
         elif self.path == "/api/internal/gateway/sessions/restore" and body == {} and self.headers.get("Cookie") == "AITHRU_REFRESH=fixture-refresh":
             self.answer(session)
-        elif self.path == "/api/portal/apps/agent/hosted-token" and self.headers.get("Authorization") == "Bearer fixture-access":
-            self.answer({"orgId":self.server.org_id,"accessToken":"fixture-hosted-"+uuid.uuid4().hex,
-                         "expiresAt":(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat()})
         elif self.path == "/api/internal/gateway/sessions/logout":
             self.answer({"success": True})
         else:
@@ -71,18 +68,14 @@ class Platform(BaseHTTPRequestHandler):
             self.end_headers()
         elif self.path == "/login":
             self.answer({"page":"Platform login"})
-        elif self.path in ("/apps", "/assets/portal.js?v=123"):
+        elif self.path in ("/apps", "/sharing", "/assets/portal.js?v=123"):
             assert "__Host-space-" not in self.headers.get("Cookie","")
-            content = b'<script src="/assets/portal.js?v=123"></script>' if self.path == "/apps" else b"/* Platform bundle */"
+            content = b'<script src="/assets/portal.js?v=123"></script>' if self.path in ("/apps", "/sharing") else b"/* Platform bundle */"
             self.send_response(200)
-            self.send_header("Content-Type","text/html" if self.path=="/apps" else "text/javascript")
+            self.send_header("Content-Type","text/html" if self.path in ("/apps", "/sharing") else "text/javascript")
             self.send_header("Content-Length",str(len(content)))
             self.end_headers()
             self.wfile.write(content)
-        elif self.path == "/api/portal/apps/agent/proxy/v1/bot/conversation?tasks=omit&view=chat":
-            assert self.headers.get("Authorization","").startswith("Bearer fixture-hosted-")
-            assert not self.headers.get("Cookie")
-            self.answer({"data":{"conversation":None}})
         elif self.path == "/api/system/bootstrap/status":
             self.answer({"initialized": True, "requiresAdminSetup": False})
         elif self.headers.get("Authorization") != "Bearer fixture-access":
@@ -99,6 +92,7 @@ class Platform(BaseHTTPRequestHandler):
         self.send_response(200)
         if self.path in ("/api/internal/gateway/sessions","/api/internal/gateway/sessions/restore"):
             self.send_header("X-Aithru-Session","a"*43)
+            self.send_header("Set-Cookie","AITHRU_REFRESH=fixture-refresh; Path=/api/auth; HttpOnly")
         self.send_header("Content-Length",str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
@@ -137,7 +131,7 @@ def suite():
         runner_env = dict(env, SPACE_GATEWAY_DEV_PORT=str(gateway_port), TMPDIR=str(identity_tmp))
         runner_args = ["./gateway/scripts/run.sh", "dev"]
         first_runner = launch(runner_args + ["-routes", ""], "auto-gateway-0", runner_env)
-        local_client = build_opener(ProxyHandler({}))
+        local_client = build_opener(ProxyHandler({}), HTTPCookieProcessor(http.cookiejar.CookieJar()))
         def local_status():
             assert first_runner.poll() is None, (tmp / "auto-gateway-0.log").read_text()
             with local_client.open(f"http://localhost:{gateway_port}/",timeout=2) as response:
@@ -186,6 +180,8 @@ def suite():
                 return response.read()
         with member.open(origin + "/space/apps") as anonymous_page:
             assert anonymous_page.url == origin + "/login"
+        with member.open(Request(origin + "/space/login", method="HEAD")) as login:
+            assert login.url == origin + "/login"
         req(member, "/proxy", want=404)
         req(member, "/_space/enter", want=404)
         def enter_portal(client):
@@ -278,11 +274,17 @@ def suite():
             if route_file in args:
                 lan = f"http://127.0.0.1:{gateway_port}"
                 with local_client.open(lan + "/") as page:
-                    assert page.url == lan + "/login" and json.load(page)["page"] == "Platform login"
-                direct_login = Request(lan + "/api/auth/session/login",
+                    assert b'href="/space/apps"' in page.read()
+                with local_client.open(lan + "/space/") as page:
+                    assert page.url == lan + "/space/login" and json.load(page)["page"] == "Platform login"
+                direct_login = Request(lan + "/space/api/auth/session/login",
                                        data=b'{"identifier":"00127","password":"fixture-password"}',
                                        headers={"Content-Type":"application/json", "Origin":lan})
                 with local_client.open(direct_login) as response:
+                    assert json.load(response)["currentOrg"] == {"id":local_org}
+                restore = Request(lan + "/space/api/auth/session/restore", data=b"{}",
+                                  headers={"Content-Type":"application/json", "Origin":lan})
+                with local_client.open(restore) as response:
                     assert json.load(response)["currentOrg"] == {"id":local_org}
                 with local_client.open(f"http://localhost:{gateway_port}/") as response:
                     assert json.load(response) == {"gateway":"running"}
@@ -294,6 +296,10 @@ def suite():
                 assert profile["orgId"] == cloud_org["id"] and profile["name"] == cloud_org["name"]
                 assert profile["org"] == org and profile["apps"] == [{"appName":"云盘"}]
                 enter_portal(dev_member)
+                with local_client.open(lan + "/space/sharing") as page:
+                    sharing = page.read()
+                    assert b"/assets/portal.js" in sharing
+                    assert portal_request(dev_member, "/space/sharing") == sharing
                 if attempt == 2:
                     assert portal_request(dev_member,"/space/_apps/reports/api/v1/reports/report_1") == b"/api/v1/reports/report_1"
                     portal_request(browser(),"/space/_apps/reports/api/v1/reports/report_1",want=401)
@@ -301,30 +307,26 @@ def suite():
                     ("/_apps/reports/redirect", b"/file%2Fid?sign=x%2By"),
                     ("/_apps/reports/archive/2026?q=1", b"/_apps/reports/archive/2026?q=1"),
                 ):
-                    with local_client.open(lan + path) as response:
+                    with local_client.open(lan + "/space" + path) as response:
                         assert response.read() == expected
                     assert portal_request(dev_member, "/space" + path) == expected
                 portal_request(browser(), "/space/_apps/reports/", want=401)
-                hosted = json.loads(portal_request(dev_member,"/space/api/portal/apps/agent/hosted-token",
-                                                   b'{"scopes":[]}',origin,bearer="fixture-access"))["accessToken"]
                 no_cookies = browser()
                 conversation = "/space/api/portal/apps/agent/proxy/v1/bot/conversation?tasks=omit&view=chat"
-                assert "data" in json.loads(portal_request(no_cookies,conversation,bearer=hosted))
-                portal_request(no_cookies,conversation.replace("/agent/","/page/"),want=401,bearer=hosted)
-                portal_request(no_cookies,"/space/apps/private-resource",want=401,bearer=hosted)
-                portal_request(no_cookies,conversation,want=401,bearer="unregistered")
+                portal_request(no_cookies, conversation, want=401, bearer="retired-hosted-token")
+                portal_request(no_cookies, "/space/apps/private-resource", want=401, bearer="retired-hosted-token")
                 portal_request(dev_member,"/space/api/auth/session/logout",b"{}",origin,204)
-                portal_request(no_cookies,conversation,want=401,bearer=hosted)
+                portal_request(no_cookies,conversation,want=401,bearer="retired-hosted-token")
                 portal_request(dev_member,"/assets/portal.js?v=123",want=401)
             runner.send_signal(signal.SIGINT)
             assert runner.wait(timeout=15) == 0
             run_log = (tmp / (label + ".log")).read_text()
-            for event in ("local_org=", "Cloud 已签发一次性注册码", "设备身份已就绪",
-                          "online transport=wss", "收到 Ctrl-C (SIGINT)", "Cloud 隧道已关闭",
-                          "本次开发身份临时文件已清理", "内网监听器已关闭", "Gateway 已退出"):
+            for event in ("local_org=", "Cloud issued a one-time registration code", "Device identity ready",
+                          "online transport=wss", "Received Ctrl-C (SIGINT)", "Cloud tunnel closed",
+                          "Removed temporary development identity files", "LAN listener closed", "Gateway exited"):
                 assert event in run_log, event
             if route_file in args:
-                assert "Platform 已就绪" in run_log and "上游响应 service=platform method=POST status=200" in run_log
+                assert "Platform ready" in run_log and "Upstream response service=platform method=GET status=200" in run_log
                 assert "fixture-password" not in run_log and "fixture-refresh" not in run_log
             assert not list(identity_tmp.glob("space-gateway-dev-*"))
             until(lambda: key not in state()["online"].values())
@@ -513,7 +515,7 @@ def suite():
         assert dev.wait(timeout=15) == 0
         assert not (tmp/"postgres/postmaster.pid").exists()
         output = (tmp/"dev.log").read_text()
-        assert "收到 Ctrl-C" in output and "PostgreSQL 已停止" in output and "Cloud 已停止" in output
+        assert "Received Ctrl-C" in output and "PostgreSQL stopped" in output and "Cloud stopped" in output
         assert "[HTTP] POST /api/admin/login → 204" in output
         assert "fixture-password" not in output and key["Secret"] not in output
         print("PASS dev request logs and Ctrl-C shutdown")

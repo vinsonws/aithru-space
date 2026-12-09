@@ -221,6 +221,13 @@ func (a *gatewayAuth) portalSession(w http.ResponseWriter, r *http.Request, path
 			http.SetCookie(w, gatewayCookie(r, ""))
 		}
 	} else {
+		var view map[string]json.RawMessage
+		if json.Unmarshal(data, &view) != nil || view == nil {
+			gatewayError(w, r, 503, "GATEWAY_INVALID_SESSION")
+			return
+		}
+		delete(view, "refreshToken")
+		data, _ = json.Marshal(view)
 		handle := resp.Header.Get(sessionHeader)
 		if path == "/sessions/logout" {
 			handle = ""
@@ -312,8 +319,8 @@ func (a *gatewayAuth) protect(route Route, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, verifiedIdentityKey{}, actor)))
 			return
 		}
-		// Unmigrated business operations still require their own subsystem credential.
-		if strings.HasPrefix(r.URL.Path, "/api/v1/") && r.Header.Get("Authorization") == "" {
+		// Only configured business actions may cross this browser mount.
+		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
 			gatewayError(w, r, 403, "GATEWAY_ROUTE_NOT_AUTHORIZED")
 			return
 		}

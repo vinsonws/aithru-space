@@ -67,9 +67,9 @@ func connectDevGateway(ctx context.Context, services relay.Routes, org string) e
 	}
 	defer func() {
 		if err := os.RemoveAll(dir); err != nil {
-			log.Printf("清理本次开发身份失败: %v", err)
+			log.Printf("Failed to remove temporary development identity files: %v", err)
 		} else {
-			log.Print("本次开发身份临时文件已清理")
+			log.Print("Removed temporary development identity files")
 		}
 	}()
 	cfg := cloudConfig{
@@ -78,11 +78,11 @@ func connectDevGateway(ctx context.Context, services relay.Routes, org string) e
 		org: org, gatewayID: "gateway-" + runID,
 		stateFile: filepath.Join(dir, "identity"), codeFile: filepath.Join(dir, "grant"),
 	}
-	log.Printf("正在向本机 Cloud %s 注册新开发出口 org=%s gateway=%s", cfg.base, cfg.org, cfg.gatewayID)
+	log.Printf("Registering a new development Gateway with local Cloud at %s org=%s gateway=%s", cfg.base, cfg.org, cfg.gatewayID)
 	for delay := time.Second; ; delay = min(15*time.Second, delay*2) {
 		code, err := cfg.devGrant(ctx)
 		if err == nil {
-			log.Print("Cloud 已签发一次性注册码，正在登记本次 Gateway 身份")
+			log.Print("Cloud issued a one-time registration code. Enrolling Gateway identity")
 			if err := os.WriteFile(cfg.codeFile, []byte(code), 0600); err != nil {
 				return err
 			}
@@ -94,7 +94,7 @@ func connectDevGateway(ctx context.Context, services relay.Routes, org string) e
 			!(errors.Is(err, os.ErrNotExist) || errors.As(err, &networkError) || errors.Is(err, errDevCloudBusy)) {
 			return err
 		}
-		log.Printf("本机开发 Cloud 尚未就绪，%s 后重试注册: %v", delay, err)
+		log.Printf("Local development Cloud is unavailable. Retrying registration in %s: %v", delay, err)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -189,9 +189,9 @@ func (c cloudConfig) devGrant(ctx context.Context) (string, error) {
 		}
 	}
 	if localOrg == "" {
-		localOrg = "沿用入口绑定或 Cloud 组织 ID"
+		localOrg = "existing binding or Cloud organization ID"
 	}
-	log.Printf("申请开发出口 org=%s local_org=%s gateway=%s 替换已有出口=%t", c.org, localOrg, c.gatewayID, payload["ReplacesID"] != "")
+	log.Printf("Requesting development Gateway registration org=%s local_org=%s gateway=%s replaces_existing=%t", c.org, localOrg, c.gatewayID, payload["ReplacesID"] != "")
 	var grant struct{ Code string }
 	err = request(http.MethodPost, "/api/admin/grants", payload, &grant)
 	if err != nil {

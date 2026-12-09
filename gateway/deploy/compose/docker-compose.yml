@@ -32,7 +32,7 @@ services:
         - CMD-SHELL
         - >-
           curl -fsS --noproxy '*' --max-time 3
-          "http://127.0.0.1:$$GATEWAY_HTTP_PORT/api/system/bootstrap/status"
+          "http://127.0.0.1:$$GATEWAY_HTTP_PORT/space/api/system/bootstrap/status"
           | jq -e -s 'length == 1 and (.[0] | .initialized == true and .requiresAdminSetup == false)' >/dev/null
       interval: 5s
       timeout: 4s

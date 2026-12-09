@@ -210,7 +210,7 @@ def run(f):
             pass
         finally:
             held.close()
-        until(lambda: "最后一次连接错误=tcp:" in gwlog.read_text())
+        until(lambda: "Last connection error=tcp:" in gwlog.read_text())
         with f.cloud(["tcp"]) as (_, new_log):
             f.ready(new_log, "tcp")
             assert gw.poll() is None
@@ -219,9 +219,9 @@ def run(f):
             gw.send_signal(signal.SIGINT)
             assert gw.wait(timeout=5) == 0
             output = gwlog.read_text()
-            assert "Cloud 隧道意外断开" in output and output.count("online transport=tcp") == 2
-            assert "收到 Ctrl-C" in output and "Gateway 已退出" in output
-            assert "正在连接 Cloud 隧道 transport=" not in output and "上游响应 service=" not in output
+            assert "Cloud tunnel disconnected unexpectedly" in output and output.count("online transport=tcp") == 2
+            assert "Received Ctrl-C" in output and "Gateway exited" in output
+            assert "Connecting to Cloud tunnel transport=" not in output and "Upstream response service=" not in output
     print("PASS reconnect and default Gateway lifecycle logs", flush=True)
     with f.cloud(["tcp"]) as (_, log), f.gateway("tcp") as (first, _):
         f.ready(log, "tcp")
