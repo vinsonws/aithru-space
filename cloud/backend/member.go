@@ -112,10 +112,11 @@ func (c *cloud) startLogin(w http.ResponseWriter, r *http.Request) {
 type localMember struct{ ID, CurrentOrgID, SessionID, DisplayName string }
 
 type platformSession struct {
-	AccessToken, RefreshToken, SessionID string
-	User                                 struct{ ID, DisplayName string }
-	CurrentOrg                           struct{ ID string }
-	MFARequired                          bool
+	AccessToken, SessionID string
+	RefreshToken           string `json:"-"`
+	User                   struct{ ID, DisplayName string }
+	CurrentOrg             struct{ ID string }
+	MFARequired            bool
 }
 
 // Only the browser has the random session secret needed to decrypt the upstream logout handle.
