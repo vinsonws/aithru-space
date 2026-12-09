@@ -5,6 +5,8 @@ services:
     build:
       context: ../../..
       dockerfile: gateway/Dockerfile
+      args:
+        GOPROXY: "${GOPROXY:-https://goproxy.cn|https://proxy.golang.org}"
     restart: unless-stopped
     environment:
       GATEWAY_LAN_HOST: ${GATEWAY_LAN_HOST:-}

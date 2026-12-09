@@ -2,6 +2,7 @@ FROM golang:1.26.4 AS build
 WORKDIR /src/gateway
 COPY shared/go.mod shared/go.sum /src/shared/
 COPY gateway/go.mod gateway/go.sum ./
+ARG GOPROXY=https://goproxy.cn|https://proxy.golang.org
 RUN go mod download
 COPY shared /src/shared
 COPY gateway /src/gateway
