@@ -59,6 +59,7 @@ func run(parent context.Context) error {
 	key := flag.String("key", "", "LAN HTTPS private key PEM")
 	statusHost := flag.String("status-host", "", "LAN host[:port] for the Gateway status endpoint")
 	ipSite := flag.String("ip-site", "", "service to serve on the listener's own IP and port")
+	publishedIP := flag.Bool("published-ip", false, "accept IP-literal hosts on the same port behind container port publishing")
 	var sites []string
 	flag.Func("site", "LAN host[:port]=service (repeatable)", func(s string) error {
 		sites = append(sites, s)
@@ -137,12 +138,12 @@ func run(parent context.Context) error {
 		}
 	}
 	if *listen == "" {
-		if len(sites) != 0 || *statusHost != "" || *ipSite != "" || *cert != "" || *key != "" {
+		if *publishedIP || len(sites) != 0 || *statusHost != "" || *ipSite != "" || *cert != "" || *key != "" {
 			return errors.New("LAN sites and certificates require -listen")
 		}
 		return connect()
 	}
-	handler, err := services.LANHandler(*statusHost, sites, *ipSite)
+	handler, err := services.LANHandler(*statusHost, sites, *ipSite, *publishedIP)
 	if err != nil {
 		return err
 	}

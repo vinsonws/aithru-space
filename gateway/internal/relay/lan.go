@@ -12,7 +12,7 @@ import (
 
 // Match the complete browser authority before handing an unmodified path to the
 // service. An unknown Host must never fall back to the first local upstream.
-func (routes Routes) LANHandler(statusHost string, sites []string, ipSite string) (http.Handler, error) {
+func (routes Routes) LANHandler(statusHost string, sites []string, ipSite string, publishedIP bool) (http.Handler, error) {
 	hosts := make(map[string]http.Handler)
 	add := func(host string, h http.Handler) error {
 		host = strings.ToLower(host)
@@ -55,7 +55,7 @@ func (routes Routes) LANHandler(statusHost string, sites []string, ipSite string
 			h.ServeHTTP(w, r)
 			return
 		}
-		if ipService != nil && matchesListenerIP(r) {
+		if ipService != nil && matchesListenerIP(r, publishedIP) {
 			ipService.handler.ServeHTTP(w, r)
 			return
 		}
@@ -63,9 +63,9 @@ func (routes Routes) LANHandler(statusHost string, sites []string, ipSite string
 	}), nil
 }
 
-// Compare the requested authority to this connection's destination, including
-// on wildcard listeners. New interface addresses work without reconfiguration.
-func matchesListenerIP(r *http.Request) bool {
+// Docker port publishing preserves the port and the browser Host, but the
+// connection destination is the container IP. Only literal IP hosts qualify.
+func matchesListenerIP(r *http.Request, publishedIP bool) bool {
 	dst, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
 	if !ok {
 		return false
@@ -79,5 +79,5 @@ func matchesListenerIP(r *http.Request) bool {
 		authority, err = netip.ParseAddrPort(r.Host + port)
 	}
 	local := dst.AddrPort()
-	return err == nil && authority.Port() == local.Port() && authority.Addr().Unmap() == local.Addr().Unmap()
+	return err == nil && authority.Port() == local.Port() && (publishedIP || authority.Addr().Unmap() == local.Addr().Unmap())
 }

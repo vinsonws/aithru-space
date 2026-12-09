@@ -99,10 +99,6 @@ func buildRoutes(config []Route, auth *gatewayAuth) Routes {
 					r.Out.Header.Set("X-Aithru-User-Id", actor.UserID)
 					r.Out.Header.Set("X-Aithru-Org-Id", actor.OrgID)
 				}
-				if auth != nil && route.Service == "platform" && r.In.Method == "POST" && (r.In.URL.EscapedPath() == "/api/auth/login" || r.In.URL.EscapedPath() == "/api/auth/restore") {
-					r.Out.SetBasicAuth(auth.id, auth.secret)
-					r.Out.Header.Set("X-Aithru-Gateway-Login", "true")
-				}
 				if r.In.Context().Value(tunnelRequest{}) == nil {
 					r.Out.Host = r.In.Host
 					r.Out.Header.Del("X-Real-IP")
@@ -112,19 +108,7 @@ func buildRoutes(config []Route, auth *gatewayAuth) Routes {
 				}
 			},
 			ModifyResponse: func(resp *http.Response) error {
-				handle := resp.Header.Get(sessionHeader)
 				resp.Header.Del(sessionHeader)
-				if auth != nil && route.Service == "platform" && resp.Request != nil && resp.Request.Header.Get("X-Aithru-Gateway-Login") == "true" && resp.StatusCode == 200 {
-					if handle == "" && resp.Request.URL.Path == "/api/auth/restore" {
-						return nil
-					}
-					if !handlePattern.MatchString(handle) {
-						return errors.New("missing gateway session")
-					}
-					cookie := gatewayCookie(resp.Request, handle)
-					cookie.Secure = cookie.Secure || resp.Request.Header.Get("X-Forwarded-Proto") == "https"
-					resp.Header.Add("Set-Cookie", cookie.String())
-				}
 				return redirectToMount(u, "")(resp)
 			},
 			Transport: s.transport,
@@ -165,25 +149,13 @@ func buildRoutes(config []Route, auth *gatewayAuth) Routes {
 					http.NotFound(w, r)
 					return
 				}
-				if auth != nil && r.Method == "POST" && r.URL.EscapedPath() == "/api/auth/logout" && browserSession(r) != "" {
-					ensureRequestID(w, r)
-					if !sameOriginWrite(r) {
-						gatewayError(w, r, 403, "GATEWAY_ORIGIN_DENIED")
-						return
-					}
-					defer auth.cache.beginLogout(browserSession(r))()
-					if !auth.call(w, r, "DELETE", "/sessions/current", nil, 204, nil) {
-						return
-					}
-					http.SetCookie(w, gatewayCookie(r, ""))
-				}
-				if auth != nil && (r.URL.Path == "/_auth/session" || r.URL.Path == "/api/auth/login" || r.URL.Path == "/api/auth/restore") {
-					if r.Method != "GET" && !sameOriginWrite(r) {
-						gatewayError(w, r, 403, "GATEWAY_ORIGIN_DENIED")
+				if auth != nil {
+					if path, ok := portalSessionPaths[r.URL.Path]; ok {
+						auth.portalSession(w, r, path)
 						return
 					}
 					if r.URL.Path == "/_auth/session" {
-						auth.session(w, r)
+						auth.currentSession(w, r)
 						return
 					}
 				}

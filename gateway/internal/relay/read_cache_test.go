@@ -101,8 +101,8 @@ func TestLogoutDiscardsInFlightPermit(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	var decisions atomic.Int32
 	f := setupReads(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == "DELETE" {
-			w.WriteHeader(204)
+		if r.URL.Path == "/api/internal/gateway/sessions/logout" {
+			fmt.Fprint(w, `{"success":true}`)
 			return
 		}
 		if decisions.Add(1) == 1 {
@@ -117,12 +117,13 @@ func TestLogoutDiscardsInFlightPermit(t *testing.T) {
 	result := make(chan int, 1)
 	go func() { result <- f.get("", handle, acceptRead) }()
 	<-started
-	req := httptest.NewRequest("DELETE", "/_auth/session", nil)
+	req := httptest.NewRequest("POST", "/api/auth/session/logout", strings.NewReader("{}"))
+	req.Header.Set("Content-Type", "application/json")
 	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: handle})
 	w := httptest.NewRecorder()
-	f.auth.session(w, req)
+	f.auth.portalSession(w, req, "/sessions/logout")
 	close(release)
-	if w.Code != 204 || <-result != 401 || f.get("", handle, acceptRead) != 401 || decisions.Load() != 2 {
+	if w.Code != 200 || <-result != 401 || f.get("", handle, acceptRead) != 401 || decisions.Load() != 2 {
 		t.Fatal("late authorization survived logout")
 	}
 }

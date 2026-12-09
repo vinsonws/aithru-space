@@ -23,7 +23,7 @@ cd cloud
 
 ## 使用 Docker Compose 启动 Gateway
 
-首次部署，复制 [Gateway 环境模板](gateway/deploy/compose/.env.example)，填写 `GATEWAY_LAN_HOST`（宿主机内网 IP 或域名）和 Platform 配置的 `AITHRU_GATEWAY_SECRET`。确认 [routes.yaml](gateway/routes.yaml) 的上游地址能从容器访问。Gateway 默认加入已有的 `aithru-platform` 网络。
+首次部署，复制 [Gateway 环境模板](gateway/deploy/compose/.env.example)，填写与 Platform 一致的 `AITHRU_GATEWAY_SECRET`。确认 [routes.yaml](gateway/routes.yaml) 的上游地址能从容器访问。Gateway 默认加入已有的 `aithru-platform` 网络。
 
 ```sh
 cp gateway/deploy/compose/.env.example gateway/deploy/compose/.env
@@ -31,7 +31,7 @@ cp gateway/deploy/compose/.env.example gateway/deploy/compose/.env
 ./gateway/scripts/run.sh up
 ```
 
-`up` 构建正式镜像，在后台启动容器，通过发布给局域网的 Host 转发检查 Platform 初始化状态。检查通过后打印容器状态，局域网用户打开 `http://<Gateway内网IP>:18088/`。可用 `GATEWAY_HTTP_PORT` 修改端口。变更路由后再次运行 `up`；停止用 `./gateway/scripts/run.sh down`。
+`up` 构建正式镜像，在后台启动容器，通过 Gateway 转发检查 Platform 初始化状态。默认监听并发布 `0.0.0.0:18088`，局域网用户直接打开 `http://<宿主机IP>:18088/`。使用内网域名时可额外设置 `GATEWAY_LAN_HOST`。可用 `GATEWAY_HTTP_PORT` 修改端口。变更路由后再次运行 `up`；停止用 `./gateway/scripts/run.sh down`。
 
 仅部署内网入口时，Cloud 组织和出口标识留空。接入 Cloud 时按[持久身份注册](docs/manual/space-local-registration.md#手动授权和持久身份注册)签发授权，填写 `GATEWAY_CLOUD_ORG` 和 `GATEWAY_CLOUD_ID`，把注册码保存到 `gateway/deploy/compose/state/registration-code`。首次注册成功后保留整个 `state/` 目录，后续启动复用设备身份。私有 CA 可放在同一目录的 `ca.pem`。登录页就绪与 Cloud 隧道上线独立，隧道状态以 Cloud 后台或 Gateway 的 `online transport=wss` 日志为准。
 

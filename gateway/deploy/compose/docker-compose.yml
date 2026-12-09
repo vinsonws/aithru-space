@@ -7,7 +7,7 @@ services:
       dockerfile: gateway/Dockerfile
     restart: unless-stopped
     environment:
-      GATEWAY_LAN_HOST: ${GATEWAY_LAN_HOST:?set the Gateway LAN IP or hostname}
+      GATEWAY_LAN_HOST: ${GATEWAY_LAN_HOST:-}
       GATEWAY_HTTP_PORT: ${GATEWAY_HTTP_PORT:-18088}
       AITHRU_GATEWAY_ID: ${AITHRU_GATEWAY_ID:-space}
       AITHRU_GATEWAY_SECRET: ${AITHRU_GATEWAY_SECRET:?set the service secret configured on Platform}
@@ -16,7 +16,7 @@ services:
       GATEWAY_CLOUD_URL: ${GATEWAY_CLOUD_URL:-}
       GATEWAY_CLOUD_WSS: ${GATEWAY_CLOUD_WSS:-}
     ports:
-      - "${GATEWAY_HTTP_PORT:-18088}:${GATEWAY_HTTP_PORT:-18088}"
+      - "0.0.0.0:${GATEWAY_HTTP_PORT:-18088}:${GATEWAY_HTTP_PORT:-18088}"
     volumes:
       - type: bind
         source: ${GATEWAY_ROUTES_FILE:-../../routes.yaml}
@@ -31,7 +31,6 @@ services:
         - CMD-SHELL
         - >-
           curl -fsS --noproxy '*' --max-time 3
-          -H "Host: $$GATEWAY_LAN_HOST:$$GATEWAY_HTTP_PORT"
           "http://127.0.0.1:$$GATEWAY_HTTP_PORT/api/system/bootstrap/status"
           | jq -e -s 'length == 1 and (.[0] | .initialized == true and .requiresAdminSetup == false)' >/dev/null
       interval: 5s

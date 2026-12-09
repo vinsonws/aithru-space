@@ -2,12 +2,14 @@
 set -eu
 
 port=${GATEWAY_HTTP_PORT:-18088}
-host=${GATEWAY_LAN_HOST:?set the Gateway LAN IP or hostname}
-set -- -routes "${GATEWAY_ROUTES_FILE:-/etc/aithru-gateway/routes.yaml}" -listen ":$port" -site "$host:$port=platform"
-if [ "$port" = 80 ]; then
-  set -- "$@" -site "$host=platform" -status-host localhost
-else
-  set -- "$@" -status-host "localhost:$port"
+status_host=localhost:$port
+if [ "$port" = 80 ]; then status_host=localhost; fi
+set -- -routes "${GATEWAY_ROUTES_FILE:-/etc/aithru-gateway/routes.yaml}" \
+  -listen "0.0.0.0:$port" -status-host "$status_host" -published-ip
+
+if [ -n "${GATEWAY_LAN_HOST:-}" ]; then
+  set -- "$@" -site "$GATEWAY_LAN_HOST:$port=platform"
+  if [ "$port" = 80 ]; then set -- "$@" -site "$GATEWAY_LAN_HOST=platform"; fi
 fi
 
 if [ -n "${GATEWAY_CLOUD_ORG:-}${GATEWAY_CLOUD_ID:-}" ]; then

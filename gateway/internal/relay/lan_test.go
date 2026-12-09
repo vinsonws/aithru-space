@@ -34,11 +34,11 @@ func TestLANRoutes(t *testing.T) {
 	const site = "demo.local:8080=demo"
 	const status = "gateway.local:8080"
 	for _, sites := range [][]string{{site, site}, {"demo.local=missing"}, {status + "=demo"}, {"bad.local/path=demo"}} {
-		if _, err := routes.LANHandler(status, sites, ""); err == nil {
+		if _, err := routes.LANHandler(status, sites, "", false); err == nil {
 			t.Fatalf("accepted invalid sites %v", sites)
 		}
 	}
-	lan, err := routes.LANHandler(status, []string{site}, "")
+	lan, err := routes.LANHandler(status, []string{site}, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,8 +75,33 @@ func TestIPSiteMatchesConnectionDestination(t *testing.T) {
 		req := httptest.NewRequest("GET", tc.target, nil)
 		addr := net.TCPAddrFromAddrPort(netip.MustParseAddrPort(tc.local))
 		ctx := context.WithValue(req.Context(), http.LocalAddrContextKey, addr)
-		if matchesListenerIP(req.WithContext(ctx)) != tc.match {
+		if matchesListenerIP(req.WithContext(ctx), false) != tc.match {
 			t.Errorf("unexpected IP site match for %s on %s", tc.target, tc.local)
+		}
+	}
+}
+
+func TestPublishedIPBehindDocker(t *testing.T) {
+	routes := Routes{"platform": {handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})}}
+	lan, err := routes.LANHandler("localhost:18088", nil, "platform", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := net.TCPAddrFromAddrPort(netip.MustParseAddrPort("172.18.0.2:18088"))
+	for host, want := range map[string]int{
+		"192.168.1.26:18088":    204,
+		"192.168.1.26:18089":    404,
+		"unknown.example:18088": 404,
+		"localhost:18088":       200,
+	} {
+		req := httptest.NewRequest("GET", "http://"+host+"/", nil)
+		req = req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, local))
+		w := httptest.NewRecorder()
+		lan.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Errorf("Host %s: got %d, want %d", host, w.Code, want)
 		}
 	}
 }

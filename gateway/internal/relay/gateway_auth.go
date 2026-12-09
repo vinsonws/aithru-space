@@ -100,12 +100,20 @@ func (a *gatewayAuth) request(r *http.Request, method, path string, body io.Read
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if path != "/sessions" {
+	switch path {
+	case "/authorize", "/sessions/current":
 		handle := browserSession(r)
 		if handle == "" {
 			return nil, errNoGatewaySession
 		}
 		req.Header.Set(sessionHeader, handle)
+	case "/sessions/refresh", "/sessions/restore", "/sessions/logout":
+		if cookie, err := r.Cookie("AITHRU_REFRESH"); err == nil {
+			req.AddCookie(cookie)
+		}
+		if handle := browserSession(r); path == "/sessions/logout" && handle != "" {
+			req.Header.Set(sessionHeader, handle)
+		}
 	}
 	req.Header.Set("X-Request-Id", r.Header.Get("X-Request-Id"))
 	req.Header.Set("User-Agent", r.UserAgent())
@@ -135,9 +143,9 @@ func (a *gatewayAuth) call(w http.ResponseWriter, r *http.Request, method, path 
 		var failure struct {
 			Error struct{ Code, Message, RequestId string }
 		}
-		if (resp.StatusCode == 401 || resp.StatusCode == 403 || (path == "/sessions" && resp.StatusCode == 400)) &&
+		if (resp.StatusCode == 401 || resp.StatusCode == 403) &&
 			json.Unmarshal(data, &failure) == nil && failure.Error.Code != "" && failure.Error.Code != "AITHRU_GATEWAY_CREDENTIAL_INVALID" {
-			if path != "/sessions" && (resp.StatusCode == 401 || failure.Error.Code == "AITHRU_AUTH_USER_DISABLED" || failure.Error.Code == "AITHRU_AUTH_ORG_MEMBER_REQUIRED") {
+			if resp.StatusCode == 401 || failure.Error.Code == "AITHRU_AUTH_USER_DISABLED" || failure.Error.Code == "AITHRU_AUTH_ORG_MEMBER_REQUIRED" {
 				a.cache.invalidateSession(browserSession(r))
 				http.SetCookie(w, gatewayCookie(r, ""))
 			}
@@ -151,69 +159,101 @@ func (a *gatewayAuth) call(w http.ResponseWriter, r *http.Request, method, path 
 	return false
 }
 
-func (a *gatewayAuth) session(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Type", "application/json")
+// Both the LAN portal and the Space tunnel enter through these same browser routes.
+var portalSessionPaths = map[string]string{
+	"/api/auth/session/login":   "/sessions",
+	"/api/auth/session/restore": "/sessions/restore",
+	"/api/auth/refresh":         "/sessions/refresh",
+	"/api/auth/session/logout":  "/sessions/logout",
+}
+
+func (a *gatewayAuth) portalSession(w http.ResponseWriter, r *http.Request, path string) {
 	ensureRequestID(w, r)
-	switch r.Method {
-	case "POST", "GET":
-		method, path, status := r.Method, "/sessions/current", 200
-		var body io.Reader
-		if method == "POST" {
-			if strings.Split(r.Header.Get("Content-Type"), ";")[0] != "application/json" {
-				gatewayError(w, r, 415, "INVALID_CONTENT_TYPE")
-				return
-			}
-			data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8192))
-			if err != nil {
-				gatewayError(w, r, 413, "INVALID_LOGIN")
-				return
-			}
-			path, status, body = "/sessions", 201, bytes.NewReader(data)
-		}
-		var view struct {
-			User struct {
-				ID          string `json:"id"`
-				DisplayName string `json:"displayName"`
-			} `json:"user"`
-			CurrentOrg struct {
-				ID   string `json:"id"`
-				Name string `json:"name"`
-				Slug string `json:"slug"`
-			} `json:"currentOrg"`
-			Idle     time.Time `json:"idleExpiresAt"`
-			Absolute time.Time `json:"absoluteExpiresAt"`
-			Handle   string    `json:"sessionHandle,omitempty"`
-		}
-		if !a.call(w, r, method, path, body, status, &view) {
-			return
-		}
-		if !identityID.MatchString(view.User.ID) || !identityID.MatchString(view.CurrentOrg.ID) || view.Idle.IsZero() || view.Absolute.IsZero() || (method == "POST" && !handlePattern.MatchString(view.Handle)) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodPost {
+		gatewayError(w, r, 405, "METHOD_NOT_ALLOWED")
+		return
+	}
+	if !sameOriginWrite(r) {
+		gatewayError(w, r, 403, "GATEWAY_ORIGIN_DENIED")
+		return
+	}
+	if strings.Split(r.Header.Get("Content-Type"), ";")[0] != "application/json" {
+		gatewayError(w, r, 415, "INVALID_CONTENT_TYPE")
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16384))
+	if err != nil {
+		gatewayError(w, r, 413, "INVALID_REQUEST")
+		return
+	}
+	if handle := browserSession(r); path == "/sessions/logout" && handle != "" {
+		defer a.cache.beginLogout(handle)()
+	}
+	resp, err := a.request(r, "POST", path, bytes.NewReader(body))
+	if err != nil {
+		gatewayError(w, r, 503, "GATEWAY_AUTH_UNAVAILABLE")
+		return
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 65537))
+	if err != nil || len(data) > 65536 || !json.Valid(data) || (resp.StatusCode != 200 && (resp.StatusCode < 400 || resp.StatusCode >= 500)) {
+		gatewayError(w, r, 503, "GATEWAY_AUTH_UNAVAILABLE")
+		return
+	}
+	if resp.StatusCode == 200 {
+		handle := resp.Header.Get(sessionHeader)
+		if path == "/sessions/logout" {
+			handle = ""
+		} else if !handlePattern.MatchString(handle) {
 			gatewayError(w, r, 503, "GATEWAY_INVALID_SESSION")
 			return
 		}
-		if method == "GET" && !matchesPortalBinding(r, view.User.ID, view.CurrentOrg.ID) {
-			gatewayError(w, r, 403, "GATEWAY_MEMBER_MISMATCH")
-			return
-		}
-		if method == "POST" {
-			http.SetCookie(w, gatewayCookie(r, view.Handle))
-		}
-		view.Handle = ""
-		w.WriteHeader(status)
-		json.NewEncoder(w).Encode(view)
-	case "DELETE":
-		if handle := browserSession(r); handle != "" {
-			defer a.cache.beginLogout(handle)()
-			if !a.call(w, r, "DELETE", "/sessions/current", nil, 204, nil) {
-				return
-			}
-		}
-		http.SetCookie(w, gatewayCookie(r, ""))
-		w.WriteHeader(204)
-	default:
-		gatewayError(w, r, 405, "METHOD_NOT_ALLOWED")
+		http.SetCookie(w, gatewayCookie(r, handle))
 	}
+	for _, cookie := range resp.Cookies() {
+		if cookie.Name == "AITHRU_REFRESH" {
+			http.SetCookie(w, cookie)
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(resp.StatusCode)
+	w.Write(data)
+}
+
+func (a *gatewayAuth) currentSession(w http.ResponseWriter, r *http.Request) {
+	ensureRequestID(w, r)
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodGet {
+		gatewayError(w, r, 405, "METHOD_NOT_ALLOWED")
+		return
+	}
+	var view struct {
+		User struct {
+			ID          string `json:"id"`
+			DisplayName string `json:"displayName"`
+		} `json:"user"`
+		CurrentOrg struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+			Slug string `json:"slug"`
+		} `json:"currentOrg"`
+		Idle     time.Time `json:"idleExpiresAt"`
+		Absolute time.Time `json:"absoluteExpiresAt"`
+	}
+	if !a.call(w, r, "GET", "/sessions/current", nil, 200, &view) {
+		return
+	}
+	if !identityID.MatchString(view.User.ID) || !identityID.MatchString(view.CurrentOrg.ID) || view.Idle.IsZero() || view.Absolute.IsZero() {
+		gatewayError(w, r, 503, "GATEWAY_INVALID_SESSION")
+		return
+	}
+	if !matchesPortalBinding(r, view.User.ID, view.CurrentOrg.ID) {
+		gatewayError(w, r, 403, "GATEWAY_MEMBER_MISMATCH")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(view)
 }
 
 func (a *gatewayAuth) protect(route Route, next http.Handler) http.Handler {
@@ -288,7 +328,7 @@ func (a *gatewayAuth) monitorStream(r *http.Request, decision []byte, actor iden
 }
 
 func scrubGatewayHeaders(r *http.Request) {
-	for _, key := range []string{"X-Aithru-User-Id", "X-Aithru-Org-Id", sessionHeader, "X-Aithru-Gateway-Login", "X-Space-Member-Id", "X-Space-Local-Org-Id"} {
+	for _, key := range []string{"X-Aithru-User-Id", "X-Aithru-Org-Id", sessionHeader, "X-Space-Member-Id", "X-Space-Local-Org-Id"} {
 		r.Header.Del(key)
 	}
 	if len(r.CookiesNamed(sessionCookie)) > 0 {
