@@ -31,7 +31,7 @@ cp gateway/deploy/compose/.env.example gateway/deploy/compose/.env
 ./gateway/scripts/run.sh up
 ```
 
-`up` 构建正式镜像，在后台启动容器，通过 Gateway 转发检查 Platform 初始化状态。默认监听并发布 `0.0.0.0:18088`，局域网用户直接打开 `http://<宿主机IP>:18088/`。使用内网域名时可额外设置 `GATEWAY_LAN_HOST`。可用 `GATEWAY_HTTP_PORT` 修改端口。变更路由后再次运行 `up`；停止用 `./gateway/scripts/run.sh down`。
+`up` 构建正式镜像，在后台启动容器，通过 `GET /api/health` 检查 Gateway 自身是否就绪。默认监听并发布 `0.0.0.0:18088`，局域网用户直接打开 `http://<宿主机IP>:18088/`。使用内网域名时可额外设置 `GATEWAY_LAN_HOST`。可用 `GATEWAY_HTTP_PORT` 修改端口。变更路由后再次运行 `up`；停止用 `./gateway/scripts/run.sh down`。
 
 仅部署内网入口时，Cloud 组织和出口标识留空。接入 Cloud 时按[持久身份注册](docs/manual/space-local-registration.md#手动授权和持久身份注册)签发授权，填写 `GATEWAY_CLOUD_ORG` 和 `GATEWAY_CLOUD_ID`，把注册码保存到 `gateway/deploy/compose/state/registration-code`。首次注册成功后保留整个 `state/` 目录，后续启动复用设备身份。私有 CA 可放在同一目录的 `ca.pem`。登录页就绪与 Cloud 隧道上线独立，隧道状态以 Cloud 后台或 Gateway 的 `online transport=wss` 日志为准。
 
@@ -53,7 +53,7 @@ Gateway 通过受信内网调用 Platform 会话接口。Agent 和其他子应�
 ./gateway/scripts/run.sh dev platform=http://192.168.1.26:8090
 ```
 
-[Gateway 状态](http://localhost:18088/) 返回 `{"gateway":"running"}` 表示本地监听器已就绪。先启动 Gateway 也可以，本机开发 Cloud 就绪后会自动继续注册。按 Ctrl-C 停止时清除本次临时身份文件，Cloud 保留这次注册记录。用 `SPACE_GATEWAY_DEV_PORT` 更改内网端口；两端使用相同的 `SPACE_DEV_PORT` 和 `SPACE_DEV_DIR` 定位开发 Cloud 及其证书。
+[Gateway 健康检查](http://localhost:18088/api/health) 返回 `{"gateway":"running"}` 表示本地监听器已就绪。先启动 Gateway 也可以，本机开发 Cloud 就绪后会自动继续注册。按 Ctrl-C 停止时清除本次临时身份文件，Cloud 保留这次注册记录。用 `SPACE_GATEWAY_DEV_PORT` 更改内网端口；两端使用相同的 `SPACE_DEV_PORT` 和 `SPACE_DEV_DIR` 定位开发 Cloud 及其证书。
 
 如果已有 HTTP 服务监听在本机 8080 端口，可将它发布到单独的站点。以下两个命令分别在两个终端运行：
 

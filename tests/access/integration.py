@@ -138,7 +138,7 @@ def suite():
         local_client = build_opener(ProxyHandler({}), HTTPCookieProcessor(http.cookiejar.CookieJar()))
         def local_status():
             assert first_runner.poll() is None, (tmp / "auto-gateway-0.log").read_text()
-            with local_client.open(f"http://localhost:{gateway_port}/",timeout=2) as response:
+            with local_client.open(f"http://localhost:{gateway_port}/api/health",timeout=2) as response:
                 return json.load(response)["gateway"] == "running"
         until(local_status, seconds=60)
         # Cloud and its certificate appear after the Gateway listener is ready.
@@ -282,7 +282,7 @@ def suite():
                                   headers={"Content-Type":"application/json", "Origin":lan})
                 with local_client.open(restore) as response:
                     assert json.load(response)["currentOrg"] == {"id":local_org}
-                with local_client.open(f"http://localhost:{gateway_port}/") as response:
+                with local_client.open(lan + "/api/health") as response:
                     assert json.load(response) == {"gateway":"running"}
                 dev_member = browser()
                 req(dev_member, "/api/auth/start", {"Org": org}, 204)

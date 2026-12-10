@@ -27,11 +27,7 @@ func (routes Routes) LANHandler(statusHost string, sites []string, ipSite string
 	}
 	if statusHost != "" {
 		status := http.NewServeMux()
-		status.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Cache-Control", "no-store")
-			fmt.Fprintln(w, `{"gateway":"running"}`)
-		})
+		status.HandleFunc("/api/health", gatewayHealth)
 		if err := add(statusHost, status); err != nil {
 			return nil, err
 		}
@@ -74,6 +70,17 @@ func (routes Routes) LANHandler(statusHost string, sites []string, ipSite string
 		}
 		http.NotFound(w, r)
 	}), nil
+}
+
+func gatewayHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	fmt.Fprintln(w, `{"gateway":"running"}`)
 }
 
 func lanWorkspace(platform http.Handler, auth *gatewayAuth) http.Handler {

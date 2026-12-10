@@ -13,7 +13,7 @@ Usage: ./gateway/scripts/run.sh dev [gateway flags] [name=http(s)://upstream ...
 Development:
   Register a fresh Gateway with the local development Cloud on each start.
   SPACE_DEV_PORT and SPACE_DEV_DIR select the Cloud port and certificate directory.
-  Default status URL: http://localhost:18088/
+  Default health URL: http://localhost:18088/api/health
   Set GATEWAY_PLATFORM_WEB_URL to the Platform Web address (empty for registration only).
   Gateway home: http://<Gateway-IP>:18088/
   Gateway login: http://<Gateway-IP>:18088/space/login
@@ -46,7 +46,7 @@ case ${1:-dev} in
     compose config --quiet
     compose up --build -d --force-recreate --wait --wait-timeout 60
     compose ps
-    echo "Gateway LAN forwarding is ready. Platform initialization check passed."
+    echo "Gateway health check passed."
     exit ;;
 
   dev) if [ "$#" -gt 0 ]; then shift; fi ;;

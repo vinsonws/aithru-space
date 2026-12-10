@@ -97,7 +97,7 @@ func TestPublishedIPBehindDocker(t *testing.T) {
 		"192.168.1.26:18088":    http.StatusFound,
 		"192.168.1.26:18089":    404,
 		"unknown.example:18088": 404,
-		"localhost:18088":       200,
+		"localhost:18088":       404,
 	} {
 		req := httptest.NewRequest("GET", "http://"+host+"/", nil)
 		req = req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, local))

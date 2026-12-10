@@ -57,7 +57,7 @@ const activeMember = ` FROM remote_session s JOIN gateway_binding b ON b.id=s.bi
 func (c *cloud) portal(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	if r.URL.Path == "/_auth/session" && r.Method != http.MethodGet {
+	if r.URL.Path == "/api/auth/session" && r.Method != http.MethodGet {
 		http.Error(w, "请通过 Space 管理登录会话", http.StatusForbidden)
 		return
 	}

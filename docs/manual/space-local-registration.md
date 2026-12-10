@@ -26,7 +26,7 @@
 ./gateway/scripts/run.sh dev -org east platform=http://127.0.0.1:18080
 ```
 
-**局域网登录。** 局域网用户打开 `http://Gateway的内网IP:18088/`。未登录或会话过期时，Gateway 跳转到自己提供的 `/space/login`。使用本地 Platform 成员账号登录后进入 `/space`，再打开 Platform 工作台 `/space/apps`。已有有效会话时，根路径直接跳转到 `/space`。Cloud 离线时仍可登录。开发进程默认监听所有接口；需要指定端口时设置 `SPACE_GATEWAY_DEV_PORT`。本机状态页仍可通过 `http://localhost:18088/` 访问。
+**局域网登录。** 局域网用户打开 `http://Gateway的内网IP:18088/`。未登录或会话过期时，Gateway 跳转到自己提供的 `/space/login`。使用本地 Platform 成员账号登录后进入 `/space`，再打开 Platform 工作台 `/space/apps`。已有有效会话时，根路径直接跳转到 `/space`。Cloud 离线时仍可登录。开发进程默认监听所有接口；需要指定端口时设置 `SPACE_GATEWAY_DEV_PORT`。通过 `GET /api/health` 可在本机或内网工作台地址检查 Gateway 自身是否运行，无需登录。工作台客户端可用 `GET /api/auth/session` 查询当前网关会话。
 
 配置了 Platform 上游时，Gateway 会在启动时请求该地址下的 `/api/system/bootstrap/status`。接口须在 3 秒内返回 HTTP 200 并确认 Platform 已完成初始化。检查失败时，终端显示原因，启动在注册出口前结束。
 
@@ -56,7 +56,7 @@ Platform 的 Web 入口用于页面转发。登录、会话恢复、校验和活
 
 子系统挂载自动剥离 `/_apps/{appKey}`，保留应用内路径和查询参数。子系统前端的资源地址、API 和 WebSocket 地址也应使用各自的对外前缀。经同一个 IP 和端口发布的前端共享浏览器来源，适用于互相信任的子系统。
 
-开发时可用 `platform=URL` 覆盖工作台地址。仅测试设备注册时，运行 `GATEWAY_PLATFORM_WEB_URL='' ./gateway/scripts/run.sh dev`，此时默认仅在回环地址提供状态页。直接运行二进制时，可设置 `GATEWAY_PLATFORM_WEB_URL`，用 `-listen :18088` 开启内网入口。
+开发时可用 `platform=URL` 覆盖工作台地址。仅测试设备注册时，运行 `GATEWAY_PLATFORM_WEB_URL='' ./gateway/scripts/run.sh dev`，此时默认仅在回环地址提供健康检查接口。直接运行二进制时，可设置 `GATEWAY_PLATFORM_WEB_URL`，用 `-listen :18088` 开启内网入口。
 
 ## 手动授权和持久身份注册
 

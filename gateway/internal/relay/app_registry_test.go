@@ -119,6 +119,10 @@ func TestPlatformMountLifecycle(t *testing.T) {
 			{"GET", "/_apps/drive/api/a%2Fb", true, "", 403, ""},
 			{"GET", "/api/internal/gateway/apps", true, "", 404, ""},
 			{"GET", "/_auth/apps/agent/reads", true, "", 404, ""},
+			{"GET", "/_auth/session", true, "", 404, ""},
+			{"GET", "/api/auth/session", true, "", 200, ""},
+			{"GET", "/api/health", false, "", 200, "{\"gateway\":\"running\"}\n"},
+			{"POST", "/api/health", false, "", 405, ""},
 			{"GET", "/_apps/unknown/", true, "", 404, ""},
 		} {
 			w := request(tc.method, tc.path, tc.session, cloud, tc.origin)

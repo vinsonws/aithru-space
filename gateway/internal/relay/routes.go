@@ -77,6 +77,7 @@ func NewRoutes(upstreams map[string]string, platformAPI string) (Routes, error) 
 		if name == "platform" {
 			mux := http.NewServeMux()
 			mux.Handle("/", s.handler)
+			mux.HandleFunc("/api/health", gatewayHealth)
 			s.auth = auth
 			var portalAPI http.Handler
 			var registry *appRegistry
@@ -85,7 +86,7 @@ func NewRoutes(upstreams map[string]string, platformAPI string) (Routes, error) 
 				registry, s.stopDiscovery = startAppRegistry(auth, s.transport)
 				mux.Handle("/_apps/", registry)
 				mux.Handle("/_auth/", http.NotFoundHandler())
-				mux.HandleFunc("/_auth/session", auth.currentSession)
+				mux.HandleFunc("/api/auth/session", auth.currentSession)
 			}
 			s.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasPrefix(r.URL.Path, "/api/internal/gateway") || strings.HasPrefix(r.URL.Path, "/api/internal/authz/") ||

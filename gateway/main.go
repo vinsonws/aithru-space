@@ -178,7 +178,7 @@ func run(parent context.Context) error {
 		log.Printf("LAN entry %s://<Gateway-IP>:%d/ service=%s", scheme, l.Addr().(*net.TCPAddr).Port, *ipSite)
 	}
 	if *statusHost != "" {
-		log.Printf("Gateway status %s://%s/", scheme, *statusHost)
+		log.Printf("Gateway health %s://%s/api/health", scheme, *statusHost)
 	}
 	if len(order) != 0 || autoEnroll {
 		done := make(chan struct{})

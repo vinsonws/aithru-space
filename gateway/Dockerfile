@@ -9,7 +9,7 @@ COPY gateway /src/gateway
 RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /out/space-gateway .
 
 FROM alpine:3.23
-RUN apk add --no-cache ca-certificates curl jq
+RUN apk add --no-cache ca-certificates curl
 COPY --from=build /out/space-gateway /usr/local/bin/space-gateway
 COPY gateway/deploy/entrypoint.sh /usr/local/bin/gateway-entrypoint
 ENTRYPOINT ["gateway-entrypoint"]
