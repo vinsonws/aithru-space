@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>登录 · Aithru Gateway</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100svh; display: grid; place-items: center; background: #f4f6f9; color: #182335; font: 1rem/1.55 Inter, system-ui, sans-serif; }
+    main { width: min(24rem, calc(100% - 2rem)); padding: 2rem; background: white; border: 1px solid #d9dfe8; border-radius: 1rem; }
+    h1 { margin: 0 0 1.5rem; font-size: 1.65rem; }
+    label { display: block; margin-top: 1rem; }
+    input, button { width: 100%; padding: .65rem .8rem; border: 1px solid #adb9c9; border-radius: .4rem; font: inherit; }
+    input { margin-top: .3rem; }
+    button { margin-top: 1.4rem; background: #244782; color: white; border: 0; cursor: pointer; }
+    button:disabled { opacity: .65; }
+    [role="alert"] { color: #992e25; margin-bottom: 0; }
+    [role="alert"]:empty { display: none; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>登录 Aithru</h1>
+    <form id="login" method="post" action="/space/api/auth/session/login">
+      <label>邮箱或工号<input name="identifier" autocomplete="username" maxlength="320" required></label>
+      <label>密码<input name="password" type="password" autocomplete="current-password" maxlength="200" required></label>
+      <fieldset id="change" hidden disabled>
+        <legend>首次登录请设置新密码</legend>
+        <label>新密码<input name="newPassword" type="password" autocomplete="new-password" minlength="8" maxlength="200" required></label>
+        <label>确认新密码<input name="confirmPassword" type="password" autocomplete="new-password" required></label>
+      </fieldset>
+      <p role="alert" id="error"></p>
+      <button type="submit">登录</button>
+    </form>
+    <noscript>请启用 JavaScript 以登录工作台。</noscript>
+  </main>
+  <script>
+    const form = document.querySelector('#login');
+    const change = document.querySelector('#change');
+    const error = document.querySelector('#error');
+    const button = form.querySelector('button');
+    const messages = {
+      AITHRU_AUTH_INVALID_CREDENTIALS: '邮箱、工号或密码不正确。',
+      AITHRU_AUTH_LOGIN_LOCKED: '账号暂时锁定，请稍后重试。',
+      AITHRU_AUTH_USER_DISABLED: '账号已停用，请联系管理员。',
+      AITHRU_AUTH_ORG_MEMBER_REQUIRED: '当前账号没有组织访问权限。',
+      AITHRU_AUTH_PASSWORD_REUSE: '新密码需要与原密码不同。',
+      AITHRU_AUTH_PASSWORD_POLICY_VIOLATION: '新密码不符合组织的密码要求。'
+    };
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (button.disabled) return;
+      const fields = form.elements;
+      const body = { identifier: fields.identifier.value, password: fields.password.value };
+      if (!change.disabled) {
+        if (fields.newPassword.value !== fields.confirmPassword.value) {
+          error.textContent = '两次输入的新密码不一致。';
+          fields.confirmPassword.focus();
+          return;
+        }
+        body.newPassword = fields.newPassword.value;
+      }
+      button.disabled = true;
+      error.textContent = '';
+      try {
+        const response = await fetch(form.action, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        });
+        const data = await response.json();
+        if (response.ok && !data.mfaRequired && data.user?.id && data.currentOrg?.id) {
+          location.replace('/space');
+          return;
+        }
+        if (data.error?.code === 'AITHRU_AUTH_PASSWORD_CHANGE_REQUIRED') {
+          change.disabled = change.hidden = false;
+          button.textContent = '修改密码并登录';
+          fields.newPassword.focus();
+        } else if (data.mfaRequired) {
+          error.textContent = '此账号需要多因素验证，请联系管理员。';
+        } else {
+          error.textContent = messages[data.error?.code] || '登录失败，请稍后重试或联系管理员。';
+        }
+      } catch {
+        error.textContent = '暂时无法连接登录服务，请稍后重试。';
+      } finally {
+        button.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

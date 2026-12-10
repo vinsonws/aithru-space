@@ -20,12 +20,12 @@ import (
 )
 
 // Only fixed Platform endpoints are called with the member's local credentials.
-func (a *activeSession) platformGet(ctx context.Context, path, bearer string, out any) error {
+func (a *activeSession) platformGet(ctx context.Context, path, handle string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, "GET", "http://platform"+path, nil)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+bearer)
+	req.AddCookie(&http.Cookie{Name: "AITHRU_GATEWAY", Value: handle})
 	_, err = a.doPlatform(req, out)
 	return err
 }
@@ -112,11 +112,12 @@ func (c *cloud) startLogin(w http.ResponseWriter, r *http.Request) {
 type localMember struct{ ID, CurrentOrgID, SessionID, DisplayName string }
 
 type platformSession struct {
-	AccessToken, SessionID string
-	RefreshToken           string `json:"-"`
-	User                   struct{ ID, DisplayName string }
-	CurrentOrg             struct{ ID string }
-	MFARequired            bool
+	SessionID     string
+	gatewayHandle string
+	RefreshToken  string `json:"-"`
+	User          struct{ ID, DisplayName string }
+	CurrentOrg    struct{ ID string }
+	MFARequired   bool
 }
 
 // Only the browser has the random session secret needed to decrypt the upstream logout handle.
@@ -294,7 +295,7 @@ func (c *cloud) memberMe(w http.ResponseWriter, r *http.Request) {
 	var apps []struct {
 		AppName string `json:"appName"`
 	}
-	if err = a.platformGet(ctx, "/api/portal/apps", session.AccessToken, &apps); err != nil {
+	if err = a.platformGet(ctx, "/api/portal/apps", session.gatewayHandle, &apps); err != nil {
 		http.Error(w, "读取组织应用失败", 502)
 		return
 	}

@@ -15,6 +15,7 @@ import (
 func TestGatewayThreadRead(t *testing.T) {
 	handle := strings.Repeat("a", 43)
 	decision, forwarded, verdict := 0, 0, 200
+	expectedAction := "agent.user.personal.agent.use"
 	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" || r.Method != "POST" || r.URL.Path != "/api/internal/gateway/authorize" || r.Header.Get(sessionHeader) != handle {
 			t.Error("wrong authority request")
@@ -23,7 +24,7 @@ func TestGatewayThreadRead(t *testing.T) {
 			App, Action, Activity string
 			Context               struct{ Type string }
 		}
-		if json.NewDecoder(r.Body).Decode(&body) != nil || body.App != "agent" || body.Action != "agent.user.personal.agent.use" || body.Context.Type != "personal" || (body.Activity != "interactive" && body.Activity != "background") {
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body.App != "agent" || body.Action != expectedAction || body.Context.Type != "personal" || (body.Activity != "interactive" && body.Activity != "background") {
 			t.Errorf("wrong authorization: %+v", body)
 		}
 		decision++
@@ -37,7 +38,7 @@ func TestGatewayThreadRead(t *testing.T) {
 	defer platform.Close()
 	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		forwarded++
-		if r.Header.Get("X-Aithru-User-Id") != "reader" || r.Header.Get("X-Aithru-Org-Id") != "company" || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" || r.Header.Get(sessionHeader) != "" {
+		if r.Header.Get("X-Aithru-Actor-Type") != "user" || r.Header.Get("X-Aithru-Call-Chain") != "gateway" || r.Header.Get("X-Aithru-User-Id") != "reader" || r.Header.Get("X-Aithru-Org-Id") != "company" || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" || r.Header.Get(sessionHeader) != "" {
 			t.Error("identity or credential isolation failed")
 		}
 		fmt.Fprint(w, r.URL.RequestURI())
@@ -55,6 +56,8 @@ func TestGatewayThreadRead(t *testing.T) {
 	for _, tunnel := range []bool{false, true} {
 		for _, path := range []string{"/api/v1/threads?limit=2", "/api/v1/threads/thread_1?x=1"} {
 			req := httptest.NewRequest("GET", "http://gateway/_apps/agent"+path, nil)
+			req.Header.Set("X-Aithru-Call-Chain", "other")
+			req.Header.Set("X-Aithru-Actor-Type", "bot")
 			req.Header.Set("X-Aithru-User-Id", "spoof")
 			req.Header.Set(sessionHeader, "spoof")
 			req.AddCookie(&http.Cookie{Name: sessionCookie, Value: handle})
@@ -81,6 +84,10 @@ func TestGatewayThreadRead(t *testing.T) {
 		{"GET", "/api/v1/threads/id", true, 403},
 	} {
 		verdict = 403
+		expectedAction = "agent.user.personal.agent.use"
+		if tc.method == "POST" {
+			expectedAction = "agent.user.personal.threads.write"
+		}
 		req := httptest.NewRequest(tc.method, "http://gateway/_apps/agent"+tc.path, nil)
 		if tc.cookie {
 			req.AddCookie(&http.Cookie{Name: sessionCookie, Value: handle})
@@ -102,7 +109,7 @@ func TestGatewayThreadRead(t *testing.T) {
 	if blocked.Code != 403 {
 		t.Fatal("accepted mismatched organization binding")
 	}
-	if forwarded != 4 || decision != 6 {
+	if forwarded != 4 || decision != 7 {
 		t.Fatalf("forwarded=%d decisions=%d", forwarded, decision)
 	}
 }
@@ -188,7 +195,7 @@ func TestPortalSessionUsesOnePrivateRequestPerOperation(t *testing.T) {
 				if !tc.gateway {
 					w.Header().Set(sessionHeader, handle)
 				}
-				fmt.Fprint(w, `{"success":true,"refreshToken":"private-refresh"}`)
+				fmt.Fprint(w, `{"success":true,"refreshToken":"private-refresh","accessToken":"internal-only"}`)
 			}))
 			defer platform.Close()
 			routes, err := NewRoutes([]Route{{Service: "platform", PathPrefix: "/", Upstream: "http://unused.invalid"}}, platform.URL)
@@ -212,7 +219,7 @@ func TestPortalSessionUsesOnePrivateRequestPerOperation(t *testing.T) {
 			w := httptest.NewRecorder()
 			routes["platform"].handler.ServeHTTP(w, req)
 			cookies := w.Result().Cookies()
-			if w.Code != 200 || strings.Contains(w.Body.String(), "refreshToken") || calls.Load() != 1 || w.Header().Get(sessionHeader) != "" || len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].Name != sessionCookie {
+			if w.Code != 200 || strings.Contains(w.Body.String(), "accessToken") || strings.Contains(w.Body.String(), "refreshToken") || calls.Load() != 1 || w.Header().Get(sessionHeader) != "" || len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].Name != sessionCookie {
 				t.Fatal("session operation did not complete in one call")
 			}
 			if tc.gateway && cookies[0].MaxAge >= 0 || !tc.gateway && cookies[0].Value != handle {

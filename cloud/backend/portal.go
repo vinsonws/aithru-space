@@ -252,8 +252,8 @@ func (c *cloud) boundPortalSession(w http.ResponseWriter, r *http.Request, a *ac
 		return nil, session, false
 	}
 	if json.Unmarshal(data["user"], &session.User) != nil || json.Unmarshal(data["currentOrg"], &session.CurrentOrg) != nil ||
-		json.Unmarshal(data["sessionId"], &session.SessionID) != nil || json.Unmarshal(data["accessToken"], &session.AccessToken) != nil ||
-		session.AccessToken == "" || session.CurrentOrg.ID != org || session.User.ID != uid || session.SessionID != sid {
+		json.Unmarshal(data["sessionId"], &session.SessionID) != nil ||
+		session.CurrentOrg.ID != org || session.User.ID != uid || session.SessionID != sid {
 		http.Error(w, "本地登录态或组织已变更", 401)
 		return nil, session, false
 	}
@@ -280,6 +280,7 @@ func (c *cloud) boundPortalSession(w http.ResponseWriter, r *http.Request, a *ac
 	for _, ck := range resp.Cookies() {
 		if ck.Name == "AITHRU_GATEWAY" && ck.Value != "" {
 			// The local user, organization and parent session above must all agree first.
+			session.gatewayHandle = ck.Value
 			sealed, err := sealRefresh(token, ck.Value)
 			if err != nil {
 				appError(w, err)
@@ -288,6 +289,7 @@ func (c *cloud) boundPortalSession(w http.ResponseWriter, r *http.Request, a *ac
 			setCookie(w, "gateway", sealed, 28800)
 		}
 	}
+	delete(data, "accessToken")
 	delete(data, "refreshToken")
 	return data, session, true
 }

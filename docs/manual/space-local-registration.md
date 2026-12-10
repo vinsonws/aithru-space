@@ -26,7 +26,7 @@
 ./gateway/scripts/run.sh dev -org east platform=http://127.0.0.1:18080
 ```
 
-**局域网登录。** 局域网用户打开 `http://Gateway的内网IP:18088/` 进入 Gateway 首页，点击“进入工作台”打开 `/space/apps`。也可以直接在 `/space/login` 使用原有 Platform 成员账号登录。页面、静态资源和登录 API 均经 Gateway 转发，Cloud 离线时仍可使用。开发进程默认监听所有接口；需要指定端口时设置 `SPACE_GATEWAY_DEV_PORT`。本机状态页仍可通过 `http://localhost:18088/` 访问。
+**局域网登录。** 局域网用户打开 `http://Gateway的内网IP:18088/`。未登录或会话过期时，Gateway 跳转到自己提供的 `/space/login`。使用本地 Platform 成员账号登录后进入 `/space`，再打开 Platform 工作台 `/space/apps`。已有有效会话时，根路径直接跳转到 `/space`。Cloud 离线时仍可登录。开发进程默认监听所有接口；需要指定端口时设置 `SPACE_GATEWAY_DEV_PORT`。本机状态页仍可通过 `http://localhost:18088/` 访问。
 
 配置了 Platform 上游时，Gateway 会在启动时请求该地址下的 `/api/system/bootstrap/status`。接口须在 3 秒内返回 HTTP 200 并确认 Platform 已完成初始化。检查失败时，终端显示原因，启动在注册出口前结束。
 
@@ -44,7 +44,7 @@ Cloud 和 Gateway 可以按任意顺序启动。若更改 Cloud 的 `SPACE_DEV_P
 
 | 浏览器路径示例 | 匹配服务 | 上游收到的路径 |
 | --- | --- | --- |
-| `/space/login` | Platform | `/login` |
+| `/space/login`（内网） | Gateway | Gateway 直接返回登录表单 |
 | `/space/_apps/drive/files?folder=1` | Drive | `/files?folder=1` |
 | `/space/_apps/agent/chat` | Agent | `/chat` |
 

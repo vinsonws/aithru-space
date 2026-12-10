@@ -63,17 +63,18 @@ func (rule ActionRoute) matches(method, path string) bool {
 
 func validateActions(route Route) error {
 	for i, rule := range route.Actions {
-		if rule.CacheRead && (route.Service != "agent" || rule.Action != "agent.user.personal.agent.use") {
+		if rule.CacheRead && (rule.Method != "GET" || route.Service != "agent" || rule.Action != "agent.user.personal.agent.use") {
 			return fmt.Errorf("unsupported cached read on %s", rule.Path)
 		}
 		if strings.HasSuffix(rule.Path, "/stream") && !rule.Stream {
 			return fmt.Errorf("stream route %s must enable continuous authorization", rule.Path)
 		}
-		if (rule.Stream && !rule.Background) || rule.Method != "GET" || !readPath.MatchString(rule.Path) || !strings.HasPrefix(rule.Action, route.Service+".user.personal.") {
+		write := rule.Method == "POST" || rule.Method == "PUT" || rule.Method == "PATCH" || rule.Method == "DELETE"
+		if (rule.Stream && !rule.Background) || (rule.Method != "GET" && (!write || rule.Stream || rule.Background || rule.CacheRead)) || !readPath.MatchString(rule.Path) || !strings.HasPrefix(rule.Action, route.Service+".user.personal.") {
 			return fmt.Errorf("invalid read action for %s: %s %s", route.Service, rule.Method, rule.Path)
 		}
 		for _, other := range route.Actions[:i] {
-			if matchSegments(rule.Path, other.Path, true) {
+			if rule.Method == other.Method && matchSegments(rule.Path, other.Path, true) {
 				return fmt.Errorf("overlapping action paths %q and %q", rule.Path, other.Path)
 			}
 		}

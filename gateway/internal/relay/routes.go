@@ -20,6 +20,7 @@ import (
 type service struct {
 	name      string
 	handler   http.Handler
+	auth      *gatewayAuth
 	transport *tunnel.HTTPTransport
 	in        chan net.Conn
 	done      chan struct{}
@@ -67,7 +68,7 @@ func buildRoutes(config []Route, auth *gatewayAuth) Routes {
 	var appPaths []string
 	for _, route := range config {
 		if len(route.Actions) > 0 && route.PathPrefix == "/_apps/"+route.Service+"/" {
-			appPaths = append(appPaths, "/space/apps/"+route.Service)
+			appPaths = append(appPaths, "/apps/"+route.Service)
 			if auth != nil {
 				mux.HandleFunc("GET /_auth/apps/"+route.Service+"/reads", func(w http.ResponseWriter, _ *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
@@ -94,6 +95,8 @@ func buildRoutes(config []Route, auth *gatewayAuth) Routes {
 					r.Out.Header.Del("X-Aithru-Subject-Token")
 					r.Out.Header.Del("X-Aithru-Share-Token")
 					r.Out.Header.Del("Cookie")
+					r.Out.Header.Set("X-Aithru-Actor-Type", "user")
+					r.Out.Header.Set("X-Aithru-Call-Chain", "gateway")
 					r.Out.Header.Set("X-Aithru-User-Id", actor.UserID)
 					r.Out.Header.Set("X-Aithru-Org-Id", actor.OrgID)
 				}
@@ -142,8 +145,14 @@ func buildRoutes(config []Route, auth *gatewayAuth) Routes {
 	for _, route := range config {
 		s := out[route.Service]
 		if route.PathPrefix == "/" {
+			s.auth = auth
+			var portalAPI http.Handler
+			if auth != nil {
+				portalAPI = auth.portalProxy()
+			}
 			s.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if strings.HasPrefix(r.URL.Path, "/api/internal/gateway") {
+				if strings.HasPrefix(r.URL.Path, "/api/internal/gateway") || strings.HasPrefix(r.URL.Path, "/api/internal/authz/") ||
+					privateAppEndpoint(r.URL.Path) {
 					http.NotFound(w, r)
 					return
 				}
@@ -160,8 +169,23 @@ func buildRoutes(config []Route, auth *gatewayAuth) Routes {
 					auth.currentSession(w, r)
 					return
 				}
-				if auth != nil && r.Method == "GET" && r.URL.Path == "/api/portal/apps" && len(appPaths) > 0 {
-					w.Header().Set("X-Aithru-App-Paths", strings.Join(appPaths, " "))
+				if auth != nil && portalAPIPath(r.URL.Path) {
+					if r.Method != "HEAD" && r.Method != "GET" && !sameOriginWrite(r) {
+						gatewayError(w, r, 403, "GATEWAY_ORIGIN_DENIED")
+						return
+					}
+					if r.URL.Path == "/api/portal/apps" && len(appPaths) > 0 {
+						paths := appPaths
+						if r.Context().Value(tunnelRequest{}) != nil || r.Context().Value(legacyMount{}) != nil {
+							paths = make([]string, len(appPaths))
+							for i, path := range appPaths {
+								paths[i] = "/space" + path
+							}
+						}
+						w.Header().Set("X-Aithru-App-Paths", strings.Join(paths, " "))
+					}
+					portalAPI.ServeHTTP(w, r)
+					return
 				}
 				mux.ServeHTTP(w, r)
 			})
@@ -252,4 +276,16 @@ func serveStream(ctx context.Context, stream net.Conn, services Routes) {
 	case <-target.done:
 		stream.Close()
 	}
+}
+
+func privateAppEndpoint(path string) bool {
+	if !strings.HasPrefix(path, "/api/internal/apps/") {
+		return false
+	}
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	switch parts[len(parts)-1] {
+	case "connection", "execution-context", "execution-sharing", "bot-binding", "binding":
+		return true
+	}
+	return false
 }

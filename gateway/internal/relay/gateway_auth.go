@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"regexp"
 	"strings"
@@ -129,11 +130,15 @@ func (a *gatewayAuth) request(r *http.Request, method, path string, body io.Read
 	return a.client.Do(req)
 }
 
-// Each caller supplies a fixed operation and expected success status. Redirects and malformed decisions fail closed.
-func (a *gatewayAuth) call(w http.ResponseWriter, r *http.Request, method, path string, body io.Reader, expected int, result any) bool {
+// Browser navigation can redirect a denied session while API callers preserve the Platform error.
+func (a *gatewayAuth) call(w http.ResponseWriter, r *http.Request, method, path string, body io.Reader, result any, onDenied func()) bool {
 	resp, err := a.request(r, method, path, body)
 	if errors.Is(err, errNoGatewaySession) {
-		gatewayError(w, r, 401, "AITHRU_AUTH_INVALID_TOKEN")
+		if onDenied != nil {
+			onDenied()
+		} else {
+			gatewayError(w, r, 401, "AITHRU_AUTH_INVALID_TOKEN")
+		}
 		return false
 	}
 	if err != nil {
@@ -146,7 +151,7 @@ func (a *gatewayAuth) call(w http.ResponseWriter, r *http.Request, method, path 
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 65537))
 	if err == nil && len(data) <= 65536 {
-		if resp.StatusCode == expected && (result == nil || json.Unmarshal(data, result) == nil) {
+		if resp.StatusCode == http.StatusOK && (result == nil || json.Unmarshal(data, result) == nil) {
 			return true
 		}
 		var failure struct {
@@ -157,6 +162,10 @@ func (a *gatewayAuth) call(w http.ResponseWriter, r *http.Request, method, path 
 			if resp.StatusCode == 401 || failure.Error.Code == "AITHRU_AUTH_USER_DISABLED" || failure.Error.Code == "AITHRU_AUTH_ORG_MEMBER_REQUIRED" {
 				a.cache.invalidateSession(browserSession(r))
 				http.SetCookie(w, gatewayCookie(r, ""))
+			}
+			if onDenied != nil {
+				onDenied()
+				return false
 			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(resp.StatusCode)
@@ -227,6 +236,11 @@ func (a *gatewayAuth) portalSession(w http.ResponseWriter, r *http.Request, path
 			return
 		}
 		delete(view, "refreshToken")
+		delete(view, "accessToken")
+		if path == "/sessions/logout" && string(view["success"]) != "true" {
+			gatewayError(w, r, 503, "GATEWAY_LOGOUT_UNCONFIRMED")
+			return
+		}
 		data, _ = json.Marshal(view)
 		handle := resp.Header.Get(sessionHeader)
 		if path == "/sessions/logout" {
@@ -254,32 +268,41 @@ func (a *gatewayAuth) currentSession(w http.ResponseWriter, r *http.Request) {
 		gatewayError(w, r, 405, "METHOD_NOT_ALLOWED")
 		return
 	}
-	var view struct {
-		User struct {
-			ID          string `json:"id"`
-			DisplayName string `json:"displayName"`
-		} `json:"user"`
-		CurrentOrg struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-			Slug string `json:"slug"`
-		} `json:"currentOrg"`
-		Idle     time.Time `json:"idleExpiresAt"`
-		Absolute time.Time `json:"absoluteExpiresAt"`
+	view := a.verifiedSession(w, r, nil)
+	if view != nil {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(view)
 	}
-	if !a.call(w, r, "GET", "/sessions/current", nil, 200, &view) {
-		return
+}
+
+type sessionView struct {
+	User struct {
+		ID          string `json:"id"`
+		DisplayName string `json:"displayName"`
+	} `json:"user"`
+	CurrentOrg struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+		Slug string `json:"slug"`
+	} `json:"currentOrg"`
+	Idle     time.Time `json:"idleExpiresAt"`
+	Absolute time.Time `json:"absoluteExpiresAt"`
+}
+
+func (a *gatewayAuth) verifiedSession(w http.ResponseWriter, r *http.Request, onDenied func()) *sessionView {
+	var view sessionView
+	if !a.call(w, r, "GET", "/sessions/current", nil, &view, onDenied) {
+		return nil
 	}
 	if !identityID.MatchString(view.User.ID) || !identityID.MatchString(view.CurrentOrg.ID) || view.Idle.IsZero() || view.Absolute.IsZero() {
 		gatewayError(w, r, 503, "GATEWAY_INVALID_SESSION")
-		return
+		return nil
 	}
 	if !matchesPortalBinding(r, view.User.ID, view.CurrentOrg.ID) {
 		gatewayError(w, r, 403, "GATEWAY_MEMBER_MISMATCH")
-		return
+		return nil
 	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(view)
+	return &view
 }
 
 func (a *gatewayAuth) protect(route Route, next http.Handler) http.Handler {
@@ -288,6 +311,10 @@ func (a *gatewayAuth) protect(route Route, next http.Handler) http.Handler {
 		for _, rule := range route.Actions {
 			if rule.PersonalView && r.URL.Query().Get("scope") == "app" || strings.Contains(strings.ToLower(r.URL.EscapedPath()), "%2f") || !rule.matches(r.Method, r.URL.Path) {
 				continue
+			}
+			if r.Method != http.MethodGet && !sameOriginWrite(r) {
+				gatewayError(w, r, 403, "GATEWAY_ORIGIN_DENIED")
+				return
 			}
 			w.Header().Set("Cache-Control", "private, no-store")
 			if rule.CacheRead {
@@ -300,7 +327,7 @@ func (a *gatewayAuth) protect(route Route, next http.Handler) http.Handler {
 				activity = "background"
 			}
 			decision, _ := json.Marshal(map[string]any{"app": route.Service, "action": rule.Action, "context": map[string]string{"type": "personal"}, "activity": activity})
-			if !a.call(w, r, "POST", "/authorize", bytes.NewReader(decision), 200, &actor) {
+			if !a.call(w, r, "POST", "/authorize", bytes.NewReader(decision), &actor, nil) {
 				return
 			}
 			if !identityID.MatchString(actor.UserID) || !identityID.MatchString(actor.OrgID) {
@@ -354,7 +381,7 @@ func (a *gatewayAuth) monitorStream(r *http.Request, decision []byte, actor iden
 }
 
 func scrubGatewayHeaders(r *http.Request) {
-	for _, key := range []string{"X-Aithru-User-Id", "X-Aithru-Org-Id", sessionHeader, "X-Space-Member-Id", "X-Space-Local-Org-Id"} {
+	for _, key := range []string{"X-Aithru-Portal-Session", "X-Aithru-User-Id", "X-Aithru-Org-Id", "X-Aithru-Actor-Type", "X-Aithru-Actor-App", "X-Aithru-Bot-Id", "X-Aithru-Bot-Epoch", "X-Aithru-Run-Id", "X-Aithru-Tool-Call-Id", "X-Aithru-Call-Chain", sessionHeader, "X-Space-Member-Id", "X-Space-Local-Org-Id"} {
 		r.Header.Del(key)
 	}
 	if len(r.CookiesNamed(sessionCookie)) > 0 {
@@ -382,4 +409,43 @@ func sameOriginWrite(r *http.Request) bool {
 		scheme = "https"
 	}
 	return err == nil && u.Scheme == scheme && strings.EqualFold(u.Host, r.Host)
+}
+
+func portalAPIPath(path string) bool {
+	if path == "/api/auth/password/change" || path == "/api/auth/logout-all" {
+		return true
+	}
+	parts := strings.SplitN(path, "/", 4)
+	if len(parts) < 3 || parts[0] != "" || parts[1] != "api" {
+		return false
+	}
+	switch parts[2] {
+	case "portal", "admin", "me", "directory", "sharing", "authz":
+		return true
+	}
+	return false
+}
+
+// Relay the opaque session handle only to the configured Platform API transport.
+func (a *gatewayAuth) portalProxy() http.Handler {
+	base, _ := url.Parse(strings.TrimSuffix(a.base, "/api/internal/gateway"))
+	proxy := &httputil.ReverseProxy{Rewrite: func(p *httputil.ProxyRequest) {
+		p.SetURL(base)
+		scrubGatewayHeaders(p.Out)
+		p.Out.Header.Del("Authorization")
+		p.Out.Header.Del("Cookie")
+		p.Out.Header.Set("X-Aithru-Portal-Session", browserSession(p.In))
+	}, ModifyResponse: func(resp *http.Response) error {
+		resp.Header.Del(sessionHeader)
+		resp.Header.Set("Cache-Control", "no-store")
+		return nil
+	}}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ensureRequestID(w, r)
+		if browserSession(r) == "" {
+			gatewayError(w, r, 401, "AITHRU_AUTH_INVALID_TOKEN")
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	})
 }

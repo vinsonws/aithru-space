@@ -76,9 +76,15 @@ class Platform(BaseHTTPRequestHandler):
             self.send_header("Content-Length",str(len(content)))
             self.end_headers()
             self.wfile.write(content)
+        elif self.path == "/api/internal/gateway/sessions/current":
+            if self.headers.get("X-Aithru-Session") != "a"*43:
+                self.answer({"error":{"code":"AITHRU_AUTH_INVALID_TOKEN"}}, status=401)
+            else:
+                self.answer({"user":{"id":"u1"},"currentOrg":{"id":self.server.org_id},
+                             "idleExpiresAt":"2099-01-01T00:00:00Z","absoluteExpiresAt":"2099-01-02T00:00:00Z"})
         elif self.path == "/api/system/bootstrap/status":
             self.answer({"initialized": True, "requiresAdminSetup": False})
-        elif self.headers.get("Authorization") != "Bearer fixture-access":
+        elif self.headers.get("X-Aithru-Portal-Session") != "a"*43 or self.headers.get("Authorization"):
             self.send_error(401)
         elif self.path == "/api/me":
             self.answer({"id":"u1","displayName":"测试成员","currentOrgId":self.server.org_id,"sessionId":"s1"})
@@ -87,9 +93,9 @@ class Platform(BaseHTTPRequestHandler):
         else:
             self.send_error(404)
 
-    def answer(self, value):
+    def answer(self, value, status=200):
         raw = json.dumps(value).encode()
-        self.send_response(200)
+        self.send_response(status)
         if self.path in ("/api/internal/gateway/sessions","/api/internal/gateway/sessions/restore"):
             self.send_header("X-Aithru-Session","a"*43)
             self.send_header("Set-Cookie","AITHRU_REFRESH=fixture-refresh; Path=/api/auth; HttpOnly")
@@ -190,7 +196,8 @@ def suite():
                 assert b"/assets/portal.js" in page.read()
             assert portal_request(client,"/assets/portal.js?v=123") == b"/* Platform bundle */"
             portal_request(client,"/space/api/auth/session/restore",b"{}","https://other.invalid",403)
-            assert json.loads(portal_request(client,"/space/api/auth/session/restore",b"{}",origin))["accessToken"] == "fixture-access"
+            restored = json.loads(portal_request(client,"/space/api/auth/session/restore",b"{}",origin))
+            assert restored["user"]["id"] == "u1" and "accessToken" not in restored
         def create_org(org,name=""):
             req(admin,"/api/admin/organizations",{"Org":org,"Name":name},204)
         def grant(org,gateway,purpose="activate",local="local-east",replaces=""):
@@ -273,15 +280,21 @@ def suite():
             credentials.add(key)
             if route_file in args:
                 lan = f"http://127.0.0.1:{gateway_port}"
-                with local_client.open(lan + "/") as page:
-                    assert b'href="/space/apps"' in page.read()
-                with local_client.open(lan + "/space/") as page:
-                    assert page.url == lan + "/space/login" and json.load(page)["page"] == "Platform login"
+                # A fresh browser per customer deployment.
+                local_client = browser()
+                for path in ("/", "/space", "/space/"):
+                    with local_client.open(lan + path) as page:
+                        assert page.url == lan + "/space/login" and b'Aithru Gateway' in page.read()
+                stale = Request(lan + "/", headers={"Cookie":"AITHRU_GATEWAY=" + "x"*43})
+                with local_client.open(stale) as page:
+                    assert page.url == lan + "/space/login"
                 direct_login = Request(lan + "/space/api/auth/session/login",
                                        data=b'{"identifier":"00127","password":"fixture-password"}',
                                        headers={"Content-Type":"application/json", "Origin":lan})
                 with local_client.open(direct_login) as response:
                     assert json.load(response)["currentOrg"] == {"id":local_org}
+                with local_client.open(lan + "/") as page:
+                    assert page.url == lan + "/space/apps" and b"/assets/portal.js" in page.read()
                 restore = Request(lan + "/space/api/auth/session/restore", data=b"{}",
                                   headers={"Content-Type":"application/json", "Origin":lan})
                 with local_client.open(restore) as response:

@@ -94,7 +94,7 @@ func TestPublishedIPBehindDocker(t *testing.T) {
 	}
 	local := net.TCPAddrFromAddrPort(netip.MustParseAddrPort("172.18.0.2:18088"))
 	for host, want := range map[string]int{
-		"192.168.1.26:18088":    200,
+		"192.168.1.26:18088":    http.StatusFound,
 		"192.168.1.26:18089":    404,
 		"unknown.example:18088": 404,
 		"localhost:18088":       200,

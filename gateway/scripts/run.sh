@@ -16,10 +16,10 @@ Development:
   Default status URL: http://localhost:18088/
   Routes default to gateway/routes.yaml. Use -routes <file> to override, or -routes '' for registration only.
   Gateway home: http://<Gateway-IP>:18088/
-  Platform login: http://<Gateway-IP>:18088/space/login
+  Gateway login: http://<Gateway-IP>:18088/space/login
   SPACE_GATEWAY_DEV_PORT overrides the port.
   Default Cloud login code: devorg. New outlets use the Cloud organization UUID.
-  Platform login: ./gateway/scripts/run.sh dev -org east platform=http://127.0.0.1:18080
+  Gateway login: ./gateway/scripts/run.sh dev -org east platform=http://127.0.0.1:18080
   If Platform uses a separate internal organization ID, add -local-org <platform-org-id>.
   Example: ./gateway/scripts/run.sh dev -site echo.localhost:18088=echo echo=http://127.0.0.1:8080
 HELP
