@@ -77,21 +77,15 @@ func NewRoutes(config []Route, platformAPI string) (Routes, error) {
 		if route.StripPrefix {
 			prefix = strings.TrimSuffix(route.PathPrefix, "/")
 		}
-		proxy := upstreamProxy(route.Service, u, s.transport, len(route.Actions) > 0, "")
-		wrap := func(h http.Handler) http.Handler {
-			if auth != nil && len(route.Actions) > 0 {
-				return auth.protect(route, h)
-			}
-			return h
-		}
-		s.handler = wrap(proxy)
+		proxy := upstreamProxy(route.Service, u, s.transport, false, "")
+		s.handler = proxy
 		out[route.Service] = s
 		if route.PathPrefix != "" {
 			mounted := s.handler
 			if prefix != "" {
 				p := *proxy
-				p.ModifyResponse = upstreamResponse(u, prefix, len(route.Actions) > 0)
-				mounted = http.StripPrefix(prefix, wrap(&p))
+				p.ModifyResponse = upstreamResponse(u, prefix, false)
+				mounted = http.StripPrefix(prefix, &p)
 			}
 			mux.Handle(route.PathPrefix, mounted)
 		}
@@ -104,14 +98,10 @@ func NewRoutes(config []Route, platformAPI string) (Routes, error) {
 			var registry *appRegistry
 			if auth != nil {
 				portalAPI = auth.portalProxy()
-				var err error
-				registry, s.stopDiscovery, err = startAppRegistry(auth, s.transport)
-				if err != nil {
-					out.Close()
-					return nil, err
-				}
+				registry, s.stopDiscovery = startAppRegistry(auth, s.transport)
 				mux.Handle("/_apps/", registry)
-				mux.Handle("GET /_auth/apps/{app}/reads", http.HandlerFunc(registry.readPolicy))
+				mux.Handle("/_auth/", http.NotFoundHandler())
+				mux.HandleFunc("/_auth/session", auth.currentSession)
 			}
 			s.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasPrefix(r.URL.Path, "/api/internal/gateway") || strings.HasPrefix(r.URL.Path, "/api/internal/authz/") ||
@@ -126,10 +116,6 @@ func NewRoutes(config []Route, platformAPI string) (Routes, error) {
 						return
 					}
 					auth.portalSession(w, r, path)
-					return
-				}
-				if auth != nil && r.URL.Path == "/_auth/session" {
-					auth.currentSession(w, r)
 					return
 				}
 				if auth != nil && portalAPIPath(r.URL.Path) {
@@ -182,11 +168,11 @@ func upstreamProxy(name string, u *url.URL, transport http.RoundTripper, app boo
 				}
 				r.Out.Trailer = nil
 			}
-			if actor, ok := r.In.Context().Value(verifiedIdentityKey{}).(identity); ok && app {
+			if session, ok := r.In.Context().Value(verifiedIdentityKey{}).(*sessionView); ok && app {
 				r.Out.Header.Set("X-Aithru-Actor-Type", "user")
 				r.Out.Header.Set("X-Aithru-Call-Chain", "gateway")
-				r.Out.Header.Set("X-Aithru-User-Id", actor.UserID)
-				r.Out.Header.Set("X-Aithru-Org-Id", actor.OrgID)
+				r.Out.Header.Set("X-Aithru-User-Id", session.User.ID)
+				r.Out.Header.Set("X-Aithru-Org-Id", session.CurrentOrg.ID)
 			}
 			if r.In.Context().Value(tunnelRequest{}) == nil {
 				r.Out.Host = r.In.Host

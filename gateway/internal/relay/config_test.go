@@ -23,6 +23,7 @@ func TestLoadRouteTable(t *testing.T) {
 	}
 	for _, input := range []string{
 		"routes: []",
+		root + "  - {service: reports, path_prefix: /reports/, upstream: 'http://reports', actions: []}",
 		root + "---\nroutes: []",
 		root + "  - {service: reports, path_prefix: /_apps/reports/, upstream: 'http://stale'}",
 		root + "listen: ':8080'",
@@ -36,22 +37,5 @@ func TestLoadRouteTable(t *testing.T) {
 		if _, err := LoadRoutes(file, nil); err == nil {
 			t.Errorf("accepted invalid route configuration %s", input)
 		}
-	}
-}
-
-func TestNestedGatewayReadPolicies(t *testing.T) {
-	rule := ActionRoute{Method: "GET", Path: "/api/v1/threads/{threadId}/events/stream", Action: "agent.user.personal.agent.use", Background: true, Stream: true}
-	if !rule.matches("GET", "/api/v1/threads/t:1/events/stream") || rule.matches("GET", "/api/v1/threads/t/1/events/stream") || rule.matches("POST", "/api/v1/threads/t/events/stream") {
-		t.Fatal("invalid method or path boundary")
-	}
-	check := func(rules ...ActionRoute) error { return validateActions(Route{Service: "agent", Actions: rules}) }
-	other := rule
-	other.Path = "/api/v1/threads/known/{child}/stream"
-	if check(rule, other) == nil {
-		t.Fatal("accepted overlapping templates")
-	}
-	rule.Stream = false
-	if check(rule) == nil {
-		t.Fatal("accepted stream without reauthorization")
 	}
 }

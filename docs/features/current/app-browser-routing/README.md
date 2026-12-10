@@ -1,0 +1,27 @@
+# 子应用浏览器路由与授权
+
+每个子应用在 Platform 登记一个 `appKey` 和一个私网上游地址。Gateway 按应用选择上游，子应用在自己的路由上决定浏览器可以执行哪些操作。新增业务 API 只需随应用发布。
+
+## Gateway 如何处理请求
+
+LAN 和 Cloud 共用 `/_apps/{appKey}/`。入口处理站点前缀 `/space`，Gateway 从 [Platform 应用挂载](../platform-app-mounts/README.md) 查找上游，剥离挂载前缀，保留应用内路径和查询参数。应用未登记返回 404，登记列表不可用返回 503。Platform 自身的登录、会话和门户入口继续使用各自的处理器。
+
+| 应用内路径，按顺序匹配 | Gateway 行为 |
+| --- | --- |
+| 路径含歧义分隔符、重复编码或目录穿越片段 | 在转发前拒绝。 |
+| `/api/internal`、`/internal`、`/aithru`、`/_auth`、`/_apps` 本身及其子路径 | 对所有方法返回 404。按完整路径段匹配，例如 `/api/internal-tools` 属于普通 API。 |
+| `/shared/api` 本身及其子路径 | 支持 GET、HEAD 和经来源检查的 POST。内网无会话时以访客身份转发，有会话 Cookie 时必须验证成功。经 Cloud 隧道的请求仍需验证成员会话。响应禁止缓存。 |
+| `/api` 本身及其子路径 | 逐请求验证会话、用户及当前组织。Cloud 入口还须匹配隧道传入的成员和组织。对 GET、HEAD 以外的方法执行现有的来源检查。 |
+| 其他路径 | 允许 GET、HEAD 读取页面或静态资源，其他方法返回 405。 |
+
+Gateway 清除浏览器提供的凭据和身份头，仅对已验证的 API 请求注入用户及组织身份。应用上游仅在私网接受该身份。Gateway 不向应用传递浏览器会话句柄。
+
+## Agent 接管的职责
+
+以 `POST /_apps/agent/api/v1/threads/123/runs` 为例，Gateway 将其转到 Agent 的 `/api/v1/threads/123/runs`。Agent 判断路由是否向浏览器开放，向 Platform 校验 `agent.user.personal.threads.write` 和 `agent.user.personal.runs.execute`，再确认用户可操作会话 `123`。缺少任一权限都应在创建 Run 前拒绝。应用侧还要保留个人视图与应用级视图的访问边界。
+
+Agent 在事件流期间复核业务权限和资源归属。Gateway 复核仍在进行中的业务请求，包括事件流和 WebSocket。短请求结束后取消复核定时器，长请求的会话校验窗口最多五秒，并受空闲和绝对期限限制。复核失败、身份变化或期限届满时取消上游请求。
+
+工作台在浏览器处于用户激活状态时为 SDK 请求标记交互活动。对同源且返回 2xx 的交互 API 请求，Gateway 向 Platform 私网提交 `POST /sessions/activity`。Platform 验证会话和成员状态后延长空闲期限，绝对期限仍为上限。后台会话复核只读。交互续期失败时保留应用原响应，避免客户端重试已完成的写入。
+
+内网分享链接使用 `/space/apps/{appKey}/shared/…`。工作台直接挂载已注册的子应用。Agent 对话例如 `/space/apps/agent/shared/threads/{id}`，由 Agent 通过 `/shared/api/threads/{id}` 在线核验当前分享策略并返回只读正文。普通工作页和分享管理继续要求登录。

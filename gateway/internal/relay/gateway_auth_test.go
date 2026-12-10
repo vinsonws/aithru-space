@@ -2,7 +2,6 @@ package relay
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,114 +12,8 @@ import (
 	"time"
 )
 
-func TestGatewayThreadRead(t *testing.T) {
-	handle := strings.Repeat("a", 43)
-	decision, forwarded, verdict := 0, 0, 200
-	expectedAction := "agent.user.personal.agent.use"
-	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		forwarded++
-		if r.Header.Get("X-Aithru-Actor-Type") != "user" || r.Header.Get("X-Aithru-Call-Chain") != "gateway" || r.Header.Get("X-Aithru-User-Id") != "reader" || r.Header.Get("X-Aithru-Org-Id") != "company" || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" || r.Header.Get(sessionHeader) != "" {
-			t.Error("identity or credential isolation failed")
-		}
-		fmt.Fprint(w, r.URL.RequestURI())
-	}))
-	defer agent.Close()
-	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/internal/gateway/apps" {
-			fmt.Fprintf(w, `{"apps":[{"appKey":"agent","endpoint":%q}]}`, agent.URL)
-			return
-		}
-		if r.Header.Get("Authorization") != "" || r.Method != "POST" || r.URL.Path != "/api/internal/gateway/authorize" || r.Header.Get(sessionHeader) != handle {
-			t.Error("wrong authority request")
-		}
-		var body struct {
-			App, Action, Activity string
-			Context               struct{ Type string }
-		}
-		if json.NewDecoder(r.Body).Decode(&body) != nil || body.App != "agent" || body.Action != expectedAction || body.Context.Type != "personal" || (body.Activity != "interactive" && body.Activity != "background") {
-			t.Errorf("wrong authorization: %+v", body)
-		}
-		decision++
-		w.WriteHeader(verdict)
-		if verdict == 200 {
-			writeTestPermit(w, "reader", "company", readWindow)
-		} else {
-			fmt.Fprint(w, `{"error":{"code":"AITHRU_AUTHZ_DENIED","message":"denied","requestId":"test"}}`)
-		}
-	}))
-	defer platform.Close()
-	config, err := LoadRoutes("../../routes.yaml", []string{"platform=" + platform.URL})
-	if err != nil {
-		t.Fatal(err)
-	}
-	routes, err := NewRoutes(config, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer routes.Close()
-	for _, tunnel := range []bool{false, true} {
-		for _, path := range []string{"/api/v1/threads?limit=2", "/api/v1/threads/thread_1?x=1"} {
-			req := httptest.NewRequest("GET", "http://gateway/_apps/agent"+path, nil)
-			req.Header.Set("X-Aithru-Call-Chain", "other")
-			req.Header.Set("X-Aithru-Actor-Type", "bot")
-			req.Header.Set("X-Aithru-User-Id", "spoof")
-			req.Header.Set(sessionHeader, "spoof")
-			req.AddCookie(&http.Cookie{Name: sessionCookie, Value: handle})
-			req.Header.Set("Authorization", "Bearer ignored")
-			if tunnel {
-				req.Header.Set("X-Space-Member-Id", "reader")
-				req.Header.Set("X-Space-Local-Org-Id", "company")
-				req = req.WithContext(context.WithValue(req.Context(), tunnelRequest{}, true))
-			}
-			w := httptest.NewRecorder()
-			routes["platform"].handler.ServeHTTP(w, req)
-			if w.Code != 200 || w.Body.String() != path {
-				t.Fatalf("%d %s", w.Code, w.Body)
-			}
-		}
-	}
-	for _, tc := range []struct {
-		method, path string
-		cookie       bool
-		want         int
-	}{
-		{"GET", "/api/v1/threads", false, 401}, {"GET", "/api/v1/threads/id/events", true, 403},
-		{"POST", "/api/v1/threads", true, 403}, {"GET", "/api/v1/threads/a%2Fb", true, 403},
-		{"GET", "/api/v1/threads/id", true, 403},
-	} {
-		verdict = 403
-		expectedAction = "agent.user.personal.agent.use"
-		if tc.method == "POST" {
-			expectedAction = "agent.user.personal.threads.write"
-		}
-		req := httptest.NewRequest(tc.method, "http://gateway/_apps/agent"+tc.path, nil)
-		if tc.cookie {
-			req.AddCookie(&http.Cookie{Name: sessionCookie, Value: handle})
-		}
-		w := httptest.NewRecorder()
-		routes["platform"].handler.ServeHTTP(w, req)
-		if w.Code != tc.want {
-			t.Fatalf("%s %s: %d", tc.method, tc.path, w.Code)
-		}
-	}
-	verdict = 200
-	mismatch := httptest.NewRequest("GET", "http://gateway/_apps/agent/api/v1/threads", nil)
-	mismatch = mismatch.WithContext(context.WithValue(mismatch.Context(), tunnelRequest{}, true))
-	mismatch.Header.Set("X-Space-Member-Id", "reader")
-	mismatch.Header.Set("X-Space-Local-Org-Id", "other")
-	mismatch.AddCookie(&http.Cookie{Name: sessionCookie, Value: handle})
-	blocked := httptest.NewRecorder()
-	routes["platform"].handler.ServeHTTP(blocked, mismatch)
-	if blocked.Code != 403 {
-		t.Fatal("accepted mismatched organization binding")
-	}
-	if forwarded != 4 || decision != 7 {
-		t.Fatalf("forwarded=%d decisions=%d", forwarded, decision)
-	}
-}
-
 func TestStreamRechecksAuthorityWithoutRenewingIdleSession(t *testing.T) {
-	for _, path := range []string{"/api/v1/threads/one/events/stream", "/api/v1/bot/conversation/stream"} {
+	for _, path := range []string{"/api/new-events", "/api/pending"} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
 			upstreamCanceled := make(chan struct{})
@@ -141,12 +34,15 @@ func TestStreamRechecksAuthorityWithoutRenewingIdleSession(t *testing.T) {
 					fmt.Fprintf(w, `{"apps":[{"appKey":"agent","endpoint":%q}]}`, agent.URL)
 					return
 				}
-				var request struct{ Activity, Action string }
-				if r.URL.Path != "/api/internal/gateway/authorize" || json.NewDecoder(r.Body).Decode(&request) != nil || request.Activity != "background" || request.Action != "agent.user.personal.agent.use" {
-					t.Error("incorrect stream decision")
+				if r.URL.Path != "/api/internal/gateway/sessions/current" || r.Method != "GET" || r.Header.Get(sessionHeader) != strings.Repeat("a", 43) {
+					t.Error("incorrect session check")
 				}
 				if calls.Add(1) == 1 {
-					writeTestPermit(w, "one", "org", readWindow)
+					fmt.Fprint(w, `{"user":{"id":"one"},"currentOrg":{"id":"org"},"idleExpiresAt":"2099-01-01T00:00:00Z","absoluteExpiresAt":"2099-01-02T00:00:00Z"}`)
+					return
+				}
+				if path == "/api/pending" {
+					<-r.Context().Done()
 					return
 				}
 				w.WriteHeader(403)
@@ -186,11 +82,6 @@ func TestStreamRechecksAuthorityWithoutRenewingIdleSession(t *testing.T) {
 			}
 		})
 	}
-}
-
-func writeTestPermit(w http.ResponseWriter, user, org string, ttl time.Duration) {
-	now := time.Now().UTC()
-	json.NewEncoder(w).Encode(map[string]any{"userId": user, "orgId": org, "checkedAt": now, "validUntil": now.Add(ttl)})
 }
 
 func TestPortalSessionUsesOnePrivateRequestPerOperation(t *testing.T) {
@@ -259,18 +150,5 @@ func TestPortalSessionUsesOnePrivateRequestPerOperation(t *testing.T) {
 				t.Fatal("incorrect session cookie")
 			}
 		})
-	}
-}
-
-func TestUnmappedBrowserAPIRejectsPreviouslyIssuedBearer(t *testing.T) {
-	r := httptest.NewRequest("POST", "/api/v1/threads/one/runs", nil)
-	r.Header.Set("Authorization", "Bearer old-user-credential")
-	r.AddCookie(&http.Cookie{Name: sessionCookie, Value: strings.Repeat("a", 43)})
-	w := httptest.NewRecorder()
-	new(gatewayAuth).protect(Route{Service: "agent"}, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		t.Fatal("unmapped operation reached Agent")
-	})).ServeHTTP(w, r)
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("unexpected status %d", w.Code)
 	}
 }

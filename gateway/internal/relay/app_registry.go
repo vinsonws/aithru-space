@@ -2,13 +2,13 @@ package relay
 
 import (
 	"context"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"regexp"
 	"slices"
@@ -16,20 +16,14 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-
-	"go.yaml.in/yaml/v3"
 )
-
-//go:embed agent_actions.yaml
-var agentPolicy string
 
 var mountKey = regexp.MustCompile(`^[a-z0-9][a-z0-9._~-]{0,99}$`)
 
 type appRegistry struct {
-	auth         *gatewayAuth
-	transport    http.RoundTripper
-	agentActions []ActionRoute
-	current      atomic.Pointer[appSnapshot]
+	auth      *gatewayAuth
+	transport http.RoundTripper
+	current   atomic.Pointer[appSnapshot]
 }
 
 type appBinding struct {
@@ -43,19 +37,8 @@ type appSnapshot struct {
 	paths    []string
 }
 
-func startAppRegistry(auth *gatewayAuth, transport http.RoundTripper) (*appRegistry, context.CancelFunc, error) {
+func startAppRegistry(auth *gatewayAuth, transport http.RoundTripper) (*appRegistry, context.CancelFunc) {
 	registry := &appRegistry{auth: auth, transport: transport}
-	decoder := yaml.NewDecoder(strings.NewReader(agentPolicy))
-	decoder.KnownFields(true)
-	if err := decoder.Decode(&registry.agentActions); err != nil {
-		return nil, nil, err
-	}
-	if len(registry.agentActions) == 0 {
-		return nil, nil, errors.New("missing Agent authorization policy")
-	}
-	if err := validateActions(Route{Service: "agent", Actions: registry.agentActions}); err != nil {
-		return nil, nil, err
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	refresh := func() {
 		snapshot, err := registry.fetch(ctx)
@@ -77,7 +60,7 @@ func startAppRegistry(auth *gatewayAuth, transport http.RoundTripper) (*appRegis
 			}
 		}
 	}()
-	return registry, cancel, nil
+	return registry, cancel
 }
 
 func (reg *appRegistry) fetch(ctx context.Context) (*appSnapshot, error) {
@@ -117,13 +100,7 @@ func (reg *appRegistry) fetch(ctx context.Context) (*appSnapshot, error) {
 		}
 		prefix := "/_apps/" + key
 		proxy := upstreamProxy(key, u, reg.transport, true, prefix)
-		var handler http.Handler
-		if key == "agent" {
-			handler = reg.auth.protect(Route{Service: key, Actions: reg.agentActions}, proxy)
-		} else {
-			handler = reg.auth.protectApp(proxy)
-		}
-		snapshot.mounts[key] = http.StripPrefix(prefix, publicAppPath(handler))
+		snapshot.mounts[key] = http.StripPrefix(prefix, reg.auth.protectApp(proxy))
 		snapshot.paths = append(snapshot.paths, "/apps/"+key)
 	}
 	sort.Strings(snapshot.paths)
@@ -152,26 +129,9 @@ func (reg *appRegistry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	handler.ServeHTTP(w, r)
 }
 
-func (reg *appRegistry) readPolicy(w http.ResponseWriter, r *http.Request) {
-	snapshot := reg.current.Load()
-	if snapshot == nil {
-		ensureRequestID(w, r)
-		gatewayError(w, r, 503, "GATEWAY_DISCOVERY_UNAVAILABLE")
-		return
-	}
-	if r.PathValue("app") != "agent" || snapshot.mounts["agent"] == nil {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	json.NewEncoder(w).Encode(reg.agentActions)
-}
-
-func publicAppPath(next http.Handler) http.Handler {
+func (a *gatewayAuth) protectApp(proxy *httputil.ReverseProxy) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
-		// Apply the browser boundary before selecting a policy or stripping credentials.
 		escaped := strings.ToLower(r.URL.EscapedPath())
 		if strings.Contains(escaped, "%2f") || strings.Contains(escaped, "%25") || strings.ContainsAny(path, "\\;") || strings.Contains(path, "//") || strings.Contains(path+"/", "/../") || strings.Contains(path+"/", "/./") {
 			gatewayError(w, r, 403, "GATEWAY_ROUTE_NOT_AUTHORIZED")
@@ -183,29 +143,52 @@ func publicAppPath(next http.Handler) http.Handler {
 				return
 			}
 		}
-		if !strings.HasPrefix(path, "/api/") && path != "/api" && r.Method != "GET" && r.Method != "HEAD" {
-			gatewayError(w, r, 405, "METHOD_NOT_ALLOWED")
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-func (a *gatewayAuth) protectApp(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+		sharedAPI := path == "/shared/api" || strings.HasPrefix(path, "/shared/api/")
+		if sharedAPI || path == "/api" || strings.HasPrefix(path, "/api/") {
+			if sharedAPI && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodPost {
+				w.Header().Set("Allow", "GET, HEAD, POST")
+				gatewayError(w, r, 405, "METHOD_NOT_ALLOWED")
+				return
+			}
 			if r.Method != "GET" && r.Method != "HEAD" && !sameOriginWrite(r) {
 				gatewayError(w, r, 403, "GATEWAY_ORIGIN_DENIED")
 				return
 			}
 			w.Header().Set("Cache-Control", "private, no-store")
+			if sharedAPI && r.Context().Value(tunnelRequest{}) == nil && len(r.CookiesNamed(sessionCookie)) == 0 {
+				proxy.ServeHTTP(w, r)
+				return
+			}
 			view := a.verifiedSession(w, r, nil)
 			if view == nil {
 				return
 			}
-			actor := identity{UserID: view.User.ID, OrgID: view.CurrentOrg.ID}
-			r = r.WithContext(context.WithValue(r.Context(), verifiedIdentityKey{}, actor))
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			r = r.WithContext(context.WithValue(ctx, verifiedIdentityKey{}, view))
+			stop := a.watchSession(r, view, cancel)
+			defer stop()
+			if r.Header.Get("X-Aithru-Activity") == "interactive" && sameOriginWrite(r) {
+				active := *proxy
+				active.ModifyResponse = func(resp *http.Response) error {
+					if err := proxy.ModifyResponse(resp); err != nil {
+						return err
+					}
+					if resp.StatusCode/100 == 2 {
+						// A failed renewal must not turn a completed write into a retry.
+						if updated, err := a.request(r, "POST", "/sessions/activity", nil); err == nil {
+							updated.Body.Close()
+						}
+					}
+					return nil
+				}
+				active.ServeHTTP(w, r)
+				return
+			}
+		} else if r.Method != "GET" && r.Method != "HEAD" {
+			gatewayError(w, r, 405, "METHOD_NOT_ALLOWED")
+			return
 		}
-		next.ServeHTTP(w, r)
+		proxy.ServeHTTP(w, r)
 	})
 }

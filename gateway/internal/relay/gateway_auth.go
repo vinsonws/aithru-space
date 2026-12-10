@@ -22,18 +22,12 @@ const sessionHeader = "X-Aithru-Session"
 var identityID = regexp.MustCompile(`^[A-Za-z0-9_:-]{1,128}$`)
 var handlePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 
-type identity struct {
-	UserID string `json:"userId"`
-	OrgID  string `json:"orgId"`
-}
-
 func matchesPortalBinding(r *http.Request, user, org string) bool {
 	return r.Context().Value(tunnelRequest{}) == nil || (user == r.Header.Get("X-Space-Member-Id") && org == r.Header.Get("X-Space-Local-Org-Id"))
 }
 
 type verifiedIdentityKey struct{}
 type gatewayAuth struct {
-	cache  readCache
 	base   string
 	client *http.Client
 }
@@ -49,16 +43,9 @@ func newGatewayAuth(routes []Route, platformAPI string) (*gatewayAuth, error) {
 				return nil, errors.New("invalid Platform API upstream")
 			}
 			return &gatewayAuth{
-				cache:  newReadCache(),
 				base:   strings.TrimRight(platformAPI, "/") + "/api/internal/gateway",
 				client: &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 			}, nil
-		}
-	}
-	// A standalone tunnel can forward services without hosting a Platform portal.
-	for _, r := range routes {
-		if len(r.Actions) != 0 {
-			return nil, errors.New("gateway authorization requires a Platform route")
 		}
 	}
 	return nil, nil
@@ -111,7 +98,7 @@ func (a *gatewayAuth) request(r *http.Request, method, path string, body io.Read
 		req.Header.Set("Content-Type", "application/json")
 	}
 	switch path {
-	case "/authorize", "/sessions/current":
+	case "/sessions/current", "/sessions/activity":
 		handle := browserSession(r)
 		if handle == "" {
 			return nil, errNoGatewaySession
@@ -131,8 +118,8 @@ func (a *gatewayAuth) request(r *http.Request, method, path string, body io.Read
 }
 
 // Browser navigation can redirect a denied session while API callers preserve the Platform error.
-func (a *gatewayAuth) call(w http.ResponseWriter, r *http.Request, method, path string, body io.Reader, result any, onDenied func()) bool {
-	resp, err := a.request(r, method, path, body)
+func (a *gatewayAuth) loadSession(w http.ResponseWriter, r *http.Request, view *sessionView, onDenied func()) bool {
+	resp, err := a.request(r, "GET", "/sessions/current", nil)
 	if errors.Is(err, errNoGatewaySession) {
 		if onDenied != nil {
 			onDenied()
@@ -151,7 +138,7 @@ func (a *gatewayAuth) call(w http.ResponseWriter, r *http.Request, method, path 
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 65537))
 	if err == nil && len(data) <= 65536 {
-		if resp.StatusCode == http.StatusOK && (result == nil || json.Unmarshal(data, result) == nil) {
+		if resp.StatusCode == http.StatusOK && json.Unmarshal(data, view) == nil {
 			return true
 		}
 		var failure struct {
@@ -160,7 +147,6 @@ func (a *gatewayAuth) call(w http.ResponseWriter, r *http.Request, method, path 
 		if (resp.StatusCode == 401 || resp.StatusCode == 403) &&
 			json.Unmarshal(data, &failure) == nil && failure.Error.Code != "" {
 			if resp.StatusCode == 401 || failure.Error.Code == "AITHRU_AUTH_USER_DISABLED" || failure.Error.Code == "AITHRU_AUTH_ORG_MEMBER_REQUIRED" {
-				a.cache.invalidateSession(browserSession(r))
 				http.SetCookie(w, gatewayCookie(r, ""))
 			}
 			if onDenied != nil {
@@ -205,9 +191,6 @@ func (a *gatewayAuth) portalSession(w http.ResponseWriter, r *http.Request, path
 		gatewayError(w, r, 413, "INVALID_REQUEST")
 		return
 	}
-	if handle := browserSession(r); path == "/sessions/logout" && handle != "" {
-		defer a.cache.beginLogout(handle)()
-	}
 	resp, err := a.request(r, "POST", path, bytes.NewReader(body))
 	if err != nil {
 		gatewayError(w, r, 503, "GATEWAY_AUTH_UNAVAILABLE")
@@ -226,7 +209,6 @@ func (a *gatewayAuth) portalSession(w http.ResponseWriter, r *http.Request, path
 			return
 		}
 		if path != "/sessions" && (resp.StatusCode == 401 || failure.Error.Code == "AITHRU_AUTH_USER_DISABLED" || failure.Error.Code == "AITHRU_AUTH_ORG_MEMBER_REQUIRED") {
-			a.cache.invalidateSession(browserSession(r))
 			http.SetCookie(w, gatewayCookie(r, ""))
 		}
 	} else {
@@ -291,7 +273,7 @@ type sessionView struct {
 
 func (a *gatewayAuth) verifiedSession(w http.ResponseWriter, r *http.Request, onDenied func()) *sessionView {
 	var view sessionView
-	if !a.call(w, r, "GET", "/sessions/current", nil, &view, onDenied) {
+	if !a.loadSession(w, r, &view, onDenied) {
 		return nil
 	}
 	if !identityID.MatchString(view.User.ID) || !identityID.MatchString(view.CurrentOrg.ID) || view.Idle.IsZero() || view.Absolute.IsZero() {
@@ -302,82 +284,46 @@ func (a *gatewayAuth) verifiedSession(w http.ResponseWriter, r *http.Request, on
 		gatewayError(w, r, 403, "GATEWAY_MEMBER_MISMATCH")
 		return nil
 	}
+	if time.Until(view.Idle) <= 0 || time.Until(view.Absolute) <= 0 {
+		gatewayError(w, r, 401, "AITHRU_AUTH_INVALID_TOKEN")
+		return nil
+	}
 	return &view
 }
 
-func (a *gatewayAuth) protect(route Route, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ensureRequestID(w, r)
-		for _, rule := range route.Actions {
-			if rule.PersonalView && r.URL.Query().Get("scope") == "app" || strings.Contains(strings.ToLower(r.URL.EscapedPath()), "%2f") || !rule.matches(r.Method, r.URL.Path) {
-				continue
-			}
-			if r.Method != http.MethodGet && !sameOriginWrite(r) {
-				gatewayError(w, r, 403, "GATEWAY_ORIGIN_DENIED")
-				return
-			}
-			w.Header().Set("Cache-Control", "private, no-store")
-			if rule.CacheRead {
-				a.cachedRead(w, r, route, rule, next)
-				return
-			}
-			var actor identity
-			activity := "interactive"
-			if rule.Background {
-				activity = "background"
-			}
-			decision, _ := json.Marshal(map[string]any{"app": route.Service, "action": rule.Action, "context": map[string]string{"type": "personal"}, "activity": activity})
-			if !a.call(w, r, "POST", "/authorize", bytes.NewReader(decision), &actor, nil) {
-				return
-			}
-			if !identityID.MatchString(actor.UserID) || !identityID.MatchString(actor.OrgID) {
-				gatewayError(w, r, 503, "GATEWAY_INVALID_IDENTITY")
-				return
-			}
-			if !matchesPortalBinding(r, actor.UserID, actor.OrgID) {
-				gatewayError(w, r, 403, "GATEWAY_MEMBER_MISMATCH")
-				return
-			}
-			ctx, cancel := context.WithCancel(r.Context())
-			defer cancel()
-			if rule.Stream {
-				go a.monitorStream(r.Clone(ctx), decision, actor, cancel)
-			}
-			next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, verifiedIdentityKey{}, actor)))
-			return
-		}
-		// Only configured business actions may cross this browser mount.
-		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
-			gatewayError(w, r, 403, "GATEWAY_ROUTE_NOT_AUTHORIZED")
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-// The proxy cancels both sides on expiry, revocation, identity change or authority failure.
-func (a *gatewayAuth) monitorStream(r *http.Request, decision []byte, actor identity, cancel context.CancelFunc) {
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case <-ticker.C:
-			resp, err := a.request(r, "POST", "/authorize", bytes.NewReader(decision))
-			if err != nil {
-				cancel()
-				return
-			}
-			var current identity
-			ok := resp.StatusCode == 200 && json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&current) == nil && current == actor
-			resp.Body.Close()
-			if !ok {
-				cancel()
-				return
-			}
-		}
+// Short requests finish before the timer fires. Longer requests, including
+// SSE and upgrades, only retain access while the same session is still valid.
+func (a *gatewayAuth) watchSession(r *http.Request, initial *sessionView, cancel context.CancelFunc) func() bool {
+	window := func(v *sessionView) time.Duration {
+		return min(5*time.Second, time.Until(v.Idle), time.Until(v.Absolute))
 	}
+	remaining := window(initial)
+	deadline := time.Now().Add(remaining)
+	return time.AfterFunc(max(0, remaining-500*time.Millisecond), func() {
+		for {
+			ctx, stop := context.WithDeadline(r.Context(), deadline)
+			resp, err := a.request(r.WithContext(ctx), "GET", "/sessions/current", nil)
+			var current sessionView
+			if err == nil {
+				err = json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&current)
+				resp.Body.Close()
+			}
+			valid := err == nil && resp.StatusCode == http.StatusOK && ctx.Err() == nil &&
+				current.User.ID == initial.User.ID && current.CurrentOrg.ID == initial.CurrentOrg.ID
+			stop()
+			if !valid || window(&current) <= 0 {
+				cancel()
+				return
+			}
+			remaining := window(&current)
+			deadline = time.Now().Add(remaining)
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(min(remaining, 4500*time.Millisecond)):
+			}
+		}
+	}).Stop
 }
 
 func scrubGatewayHeaders(r *http.Request) {
