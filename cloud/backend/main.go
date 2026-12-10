@@ -29,6 +29,7 @@ import (
 )
 
 type activeSession struct {
+	protocol  string
 	identity  access.Identity
 	conn      tunnel.Session
 	id        string
@@ -85,7 +86,7 @@ func (c *cloud) accept(s tunnel.Session, protocol string) {
 		return
 	}
 	a := &activeSession{
-		identity: identity, conn: s, id: rand.Text(), gen: c.generation.Add(1),
+		protocol: protocol, identity: identity, conn: s, id: rand.Text(), gen: c.generation.Add(1),
 		slots: make(chan struct{}, 96), waiters: make(chan struct{}, 32),
 	}
 	if err := tunnel.Write(ctrl, tunnel.Message{Type: "READY", ID: a.id}); err != nil {

@@ -1,144 +1,416 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="zh-CN">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Aithru Space</title>
-    <link rel="icon" href="/static/space/space-gate.webp" />
-    <link rel="stylesheet" href="/static/space/space.css" />
-    <script defer src="/static/space/space.js"></script>
-  </head>
-  <body>
-    <div id="as-studio" lang="zh-CN">
-      <header class="top wrap">
-        <button class="word" data-nav="/" aria-label="Aithru Space 首页">
-          <span class="symbol" aria-hidden="true"></span>Aithru Space
-        </button>
-        <div class="nav">
-          <button class="about-btn" data-info>接入说明</button
-          ><button class="under" id="sp-account" data-nav="/login">
-            组织登录 ↗
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{{if eq .View "home"}}Aithru Space · 一个入口，进入组织的全部{{else}}Space 运维 · Aithru Space{{end}}</title>
+<link rel="icon" href="/static/space/login-assets/logo.svg">
+<link rel="stylesheet" href="/static/space/login-fonts/typography.css">
+<link rel="stylesheet" href="/static/space/design.css">
+<link rel="stylesheet" href="/static/space/space.css">
+<script type="module" src="/static/space/{{.Script}}"></script>
+</head>
+<body>
+
+<svg width="0" height="0" class="symbol-defs" aria-hidden="true">
+  <defs>
+    <symbol id="mark-space" viewBox="0 0 48 48">
+      <circle cx="24" cy="24" r="16" fill="none" stroke="var(--m1,#2563eb)" stroke-width="5.5" stroke-linecap="round" stroke-dasharray="75.4 25.13"/>
+      <circle cx="35.3" cy="12.7" r="5.75" fill="var(--m2,#8b5cf6)"/>
+    </symbol>
+  </defs>
+</svg>
+{{if eq .View "home"}}
+<div class="view" id="view-home">
+  <main>
+    <!-- Hero：登录页场景 -->
+    <section class="hero-scene scene" id="top">
+      <div class="scene-bg-wrap" data-parallax="0.1">
+        <img class="scene-bg bg-day" src="/static/space/login-assets/desktop-day.webp" alt="" width="1556" height="1011">
+        <img class="scene-bg bg-night" src="/static/space/login-assets/desktop-night.webp" alt="" width="1557" height="1010">
+      </div>
+      <div class="scene-scrim scrim-hero" aria-hidden="true"></div>
+      <div class="home-top">
+        <div class="corner-brand" aria-label="Aithru Space">
+          <b class="at">AT</b><span class="bn">Aithru Space</span>
+        </div>
+        <div class="corner-prefs" id="homePrefs" aria-label="显示设置">
+          <div class="corner-wrap">
+            <button type="button" id="langBtnHome" aria-label="语言" aria-haspopup="menu" aria-expanded="false">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg>
+              <span data-tc="language">语言</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <div class="corner-menu" id="langMenuHome" role="menu">
+              <button class="corner-item" type="button" role="menuitemradio" aria-checked="false" data-locale="en-US"><span>English</span><svg class="ck" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></button>
+              <button class="corner-item" type="button" role="menuitemradio" aria-checked="true" data-locale="zh-CN"><span>中文</span><svg class="ck" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></button>
+              <button class="corner-item" type="button" role="menuitemradio" aria-checked="false" data-locale="ja-JP"><span>日本語</span><svg class="ck" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></button>
+            </div>
+          </div>
+          <div class="corner-wrap">
+            <button type="button" id="themeBtnHome" aria-label="主题" aria-haspopup="menu" aria-expanded="false">
+              <span class="auth-theme-icon" id="themeIconBoxHome" aria-hidden="true"></span>
+              <span data-tc="theme">主题</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <div class="corner-menu" id="themeMenuHome" role="menu">
+              <button class="corner-item" type="button" role="menuitemradio" aria-checked="false" data-mode="light"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2m4.93-15.07 1.41 1.41M4.66 19.34l1.41-1.41M2 12h2M20 12h2M6.34 6.34 4.93 4.93M19.07 19.07l-1.41-1.41"/></svg><span data-tk="light">浅色</span><svg class="ck" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></button>
+              <button class="corner-item" type="button" role="menuitemradio" aria-checked="false" data-mode="dark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg><span data-tk="dark">深色</span><svg class="ck" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></button>
+              <button class="corner-item" type="button" role="menuitemradio" aria-checked="false" data-mode="system"><svg viewBox="0 0 24 24" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span data-tk="system">系统</span><svg class="ck" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="container hero-col">
+        <div class="hero-intro">
+          <p class="hero-eyebrow">AITHRU SPACE · ORG ACCESS</p>
+          <h1 class="hero-title">你的组织，一个入口。</h1>
+          <p class="hero-sub">Space 把云盘、知识库、页面、日程和智能体收进同一个入口。公网、内网，一次登录，全部直达。</p>
+        </div>
+        <aside class="hero-card" aria-label="组织入口">
+          <p class="hero-card-brand">Aithru Space</p>
+          <h2 class="hero-card-title">进入你的组织</h2>
+          <p class="hero-card-desc">输入组织标识，直达登录。</p>
+          <form class="hero-form" action="/login" method="get">
+            <label for="heroOrg">组织标识</label>
+            <input id="heroOrg" name="org" placeholder="例如：云帆设计" autocomplete="organization">
+            <button class="btn-hero-go" type="submit">进入</button>
+          </form>
+          <div class="hero-apps" aria-label="应用入口">
+            <a class="hero-app" href="#apps" data-app="drive"><img src="/static/space/drive.svg" alt=""><span>云盘</span></a>
+            <a class="hero-app" href="#apps" data-app="knowledge"><img src="/static/space/knowledge.svg" alt=""><span>知识库</span></a>
+            <a class="hero-app" href="#apps" data-app="page"><img src="/static/space/page.svg" alt=""><span>页面</span></a>
+            <a class="hero-app" href="#apps" data-app="agenda"><img src="/static/space/agenda.svg" alt=""><span>日程</span></a>
+            <a class="hero-app" href="#apps" data-app="agent"><img src="/static/space/agent.svg" alt=""><span>智能体</span></a>
+          </div>
+        </aside>
+        <ul class="hero-trust">
+          <li>HTTPS 公网入口</li>
+          <li>反向隧道</li>
+          <li>组织隔离</li>
+        </ul>
+      </div>
+      <p class="hero-cue" aria-hidden="true">SCROLL ↓</p>
+    </section>
+
+    <!-- 应用深读 -->
+    <section class="section" id="apps">
+      <div class="container">
+        <div class="section-head reveal">
+          <div class="section-head-text">
+            <p class="section-label">Applications</p>
+            <h2 class="section-title">五个应用，一个身份。</h2>
+            <p class="section-desc">登录一次，每个应用都以你的身份运行。选择左侧的应用，看看它在 Space 里承担什么。</p>
+          </div>
+        </div>
+        <div class="apps-layout reveal">
+          <div class="app-rail" role="tablist" aria-label="应用选择" id="appRail"></div>
+          <article class="app-panel card" id="appPanel" aria-live="polite"></article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 液态玻璃 -->
+    <section class="statement scene" id="glass">
+      <div class="scene-bg-wrap" data-parallax="0.07">
+        <img class="scene-bg" src="/static/space/login-assets/desktop-night.webp" alt="" width="1557" height="1010">
+      </div>
+      <div class="scene-scrim scrim-deep" aria-hidden="true"></div>
+      <div class="container glass-grid">
+        <div class="glass-copy reveal">
+          <p class="section-label">Liquid Glass</p>
+          <h2 class="statement-title">液态玻璃。</h2>
+          <p class="statement-sub">Space 把玻璃留给悬浮的界面——导航、浮层、控制件。它透出底下的内容，边缘留一线高光，厚度随层级克制。移动指针，或切换厚度，感受它的分寸。</p>
+          <ul class="glass-tags">
+            <li>NAV</li><li>OVERLAY</li><li>CONTROL</li>
+          </ul>
+        </div>
+        <div class="glass-demo reveal">
+          <div class="glass-stage" id="glassStage">
+            <div class="orb o1"></div>
+            <div class="orb o2"></div>
+            <div class="orb o3"></div>
+            <div class="orb o4"></div>
+            <div class="glass-panel" id="glassPanel">
+              <div class="gp-tabs" role="tablist" aria-label="入口预览" id="gpTabs">
+                <button class="gp-tab" role="tab" data-gp="work" aria-selected="true">工作台</button>
+                <button class="gp-tab" role="tab" data-gp="share" aria-selected="false">分享中心</button>
+                <button class="gp-tab" role="tab" data-gp="login" aria-selected="false">登录</button>
+              </div>
+              <div class="gp-stats" id="gpStats" aria-live="polite"></div>
+              <div class="gp-actions">
+                <a class="btn btn-light" href="/login">进入 Space</a>
+                <a class="btn btn-line" href="#access">了解接入</a>
+              </div>
+            </div>
+            <p class="glass-note">BACKDROP BLUR · SATURATE · 1PX EDGE</p>
+          </div>
+          <div class="tabs glass-thick" role="tablist" aria-label="玻璃厚度">
+            <button class="tab" data-thick="8" role="tab">薄</button>
+            <button class="tab active" data-thick="20" role="tab" aria-selected="true">标准</button>
+            <button class="tab" data-thick="36" role="tab">厚</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 接入 -->
+    <section class="section" id="access">
+      <div class="container">
+        <div class="section-head reveal">
+          <div class="section-head-text">
+            <p class="section-label">Get Started</p>
+            <h2 class="section-title">三步接入，内网公网都通。</h2>
+            <p class="section-desc">不需要开放入站端口，也不需要改动现有网络。注册码把 Cloud 和 Gateway 安全地配成一对。</p>
+          </div>
+        </div>
+        <ol class="steps stagger">
+          <li class="step">
+            <span class="s-n">01</span>
+            <h3>创建组织</h3>
+            <p>在 Space Cloud 创建组织，获得唯一的登录标识。组织成员都凭它找到你。</p>
+          </li>
+          <li class="step">
+            <span class="s-n">02</span>
+            <h3>注册网关</h3>
+            <p>在内网 Gateway 输入注册码。反向隧道自动建立，从内网主动连出。</p>
+          </li>
+          <li class="step">
+            <span class="s-n">03</span>
+            <h3>全员直达</h3>
+            <p>公网输入组织标识登录；内网打开 Gateway 首页，一样直达全部应用。</p>
+          </li>
+        </ol>
+        <div class="flow reveal">
+          <div class="flow-nodes" aria-label="访问链路">
+            <div class="fnode">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+              <span class="fn-name">浏览器</span>
+              <span class="fn-sub">任意设备 · HTTPS</span>
+            </div>
+            <div class="flink" aria-hidden="true">→</div>
+            <div class="fnode">
+              <svg class="od-icon spacemark" viewBox="0 0 48 48" aria-hidden="true"><use href="#mark-space"/></svg>
+              <span class="fn-name">Space Cloud</span>
+              <span class="fn-sub">公网入口 · space.example.com</span>
+            </div>
+            <div class="flink" aria-hidden="true"><span>⇄</span><small>加密隧道</small></div>
+            <div class="fnode">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>
+              <span class="fn-name">Gateway</span>
+              <span class="fn-sub">内网 · :18088</span>
+            </div>
+            <div class="flink" aria-hidden="true">→</div>
+            <div class="fnode">
+              <span class="fn-apps" aria-hidden="true">
+                <img src="/static/space/drive.svg" alt="">
+                <img src="/static/space/knowledge.svg" alt="">
+                <img src="/static/space/page.svg" alt="">
+                <img src="/static/space/agenda.svg" alt="">
+                <img src="/static/space/agent.svg" alt="">
+              </span>
+              <span class="fn-name">Aithru 应用</span>
+              <span class="fn-sub">云盘 · 知识库 · 页面 · 日程 · 智能体</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 网络与安全 + 结尾 -->
+    <section class="statement scene" id="security">
+      <div class="scene-bg-wrap" data-parallax="0.07">
+        <img class="scene-bg" src="/static/space/login-assets/desktop-night.webp" alt="" width="1557" height="1010">
+      </div>
+      <div class="scene-scrim scrim-deep" aria-hidden="true"></div>
+      <div class="container">
+        <div class="reveal">
+          <p class="section-label">Network &amp; Security</p>
+          <h2 class="statement-title">先安全，再谈连接。</h2>
+          <p class="statement-sub">隧道按网络条件自动协商档位，逐级回退，连接不断。组织之间完全隔离，凭证随时可吊销。</p>
+        </div>
+        <div class="tier-grid stagger">
+          <div class="tier">
+            <span class="t-tag">TIER 1</span>
+            <h3>QUIC</h3>
+            <p>基于 UDP 的低延迟传输，默认首选。握手一次完成，弱网下依然顺滑。</p>
+          </div>
+          <div class="tier">
+            <span class="t-tag">TIER 2</span>
+            <h3>TCP + TLS</h3>
+            <p>UDP 受限时的稳定回退。标准端口、标准协议，穿透性经过验证。</p>
+          </div>
+          <div class="tier">
+            <span class="t-tag">TIER 3</span>
+            <h3>WSS</h3>
+            <p>WebSocket 兜底。只要能打开网页，Gateway 就能连上 Cloud。</p>
+          </div>
+        </div>
+        <div class="sec-rows reveal">
+          <div class="sec-row">
+            <h3>组织隔离</h3>
+            <p>每个组织的隧道、凭证与会话完全隔离，互不可见、互不可达。</p>
+          </div>
+          <div class="sec-row">
+            <h3>凭证生命周期</h3>
+            <p>出口凭证与注册码可随时吊销、按期轮换。发现异常，立即止血。</p>
+          </div>
+        </div>
+        <div class="finale reveal">
+          <h2 class="f-title">把组织装进一个入口。</h2>
+          <div class="f-cta">
+            <a class="btn btn-light btn-lg" href="/login">登录我的组织</a>
+            <a class="btn btn-line btn-lg" href="/admin/login">运维入口</a>
+          </div>
+        </div>
+        <footer class="foot-dark">
+          <span class="fd-brand">
+            <svg class="od-icon on-darkmark" viewBox="0 0 48 48" aria-hidden="true"><use href="#mark-space"/></svg>
+            Aithru Space
+          </span>
+          <nav class="fd-links" aria-label="页脚">
+            <a href="#apps">应用</a>
+            <a href="#access">接入</a>
+            <a href="/admin/login">运维</a>
+          </nav>
+          <span class="fd-copy">© 2025 AITHRU · SPACE</span>
+        </footer>
+      </div>
+    </section>
+  </main>
+</div>
+{{else if eq .View "ops"}}
+<div class="view adminlogin-view" id="view-adminlogin">
+  <div class="al-center">
+    <svg class="od-icon al-mark on-darkmark" viewBox="0 0 48 48" aria-hidden="true"><use href="#mark-space"/></svg>
+    <p class="al-eyebrow">SPACE OPERATIONS</p>
+    <h1>Space 运维</h1>
+    <p class="al-sub">平台侧入口。管理组织、出口与接入记录。</p>
+    <form class="al-card" id="adminLoginForm" >
+      <div class="fgroup">
+        <label class="input-label" for="aAccount">管理员账号</label>
+        <input class="input" id="aAccount" required name="Login"{{if .Password}} value="admin"{{end}} autocomplete="username" placeholder="admin">
+      </div>
+      <div class="fgroup">
+        <label class="input-label" for="aPass">密码</label>
+        <div class="pass-wrap">
+          <input class="input" id="aPass" required name="Password"{{if .Password}} value="{{.Password}}"{{end}} type="password" autocomplete="current-password" placeholder="••••••••">
+          <button class="eye" type="button" aria-label="显示密码">
+            <svg class="ic-eyeoff" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><path d="m2 2 20 20"/></svg>
+            <svg class="ic-eye" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
           </button>
         </div>
-      </header>
-      <section data-view="home" hidden>
-        <div class="hero wrap">
-          <div class="hero-copy enter">
-            <h1>Space</h1>
-            <h2>从这里，进入你的组织。</h2>
-            <p>
-              用组织已有的账号，打开团队的文件、知识和日程，与 Aithru
-              助手一起工作。
-            </p>
-            <button class="primary" data-nav="/login">
-              登录我的组织 <span class="arrow" aria-hidden="true">→</span>
-            </button>
-          </div>
-          <div class="art">
-            <img class="gate" src="/static/space/space-gate.webp" alt="" />
+      </div>
+      <p class="ferr" id="aErr" hidden></p>
+      <button class="btn btn-light btn-lg login-btn" id="aSubmit" type="submit">进入运维后台</button>
+      <p class="al-note">使用独立的 Cloud 管理员账号</p>
+    </form>
+    <a class="login-back" href="/">← 返回首页</a>
+  </div>
+</div>
+{{else}}
+<div class="view" id="view-admin">
+  <header class="admin-top">
+    <button class="at-brand" id="adminHome" aria-label="Aithru Space 运维后台">
+      <svg class="od-icon spacemark" viewBox="0 0 48 48" aria-hidden="true"><use href="#mark-space"/></svg>
+      Aithru&nbsp;<b>Space</b>
+      <span class="badge badge-outline">运维后台</span>
+    </button>
+    <div class="at-right">
+      <span class="badge badge-neutral"><span class="dot"></span>Space Cloud</span>
+      <button class="theme-btn" data-theme-toggle aria-label="切换深浅色">
+        <svg class="ic-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        <svg class="ic-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg>
+      </button>
+      <button class="btn btn-ghost btn-sm" id="logout">退出</button>
+    </div>
+  </header>
+  <div class="admin-main">
+    <aside class="admin-side" aria-label="后台导航">
+      <button class="side-btn active" data-panel="overview" role="tab" aria-selected="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16"/><rect x="6" y="10" width="3" height="6" rx="1"/><rect x="11" y="6" width="3" height="10" rx="1"/><rect x="16" y="12" width="3" height="4" rx="1"/></svg>运行总览</button>
+      <button class="side-btn" data-panel="orgs" role="tab" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 7h6M9 11h6M9 15h3"/></svg>组织与出口</button>
+      <button class="side-btn" data-panel="users" role="tab" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.5-6.5 8-6.5s8 2.5 8 6.5"/></svg>用户活动</button>
+      <button class="side-btn" data-panel="records" role="tab" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1" fill="currentColor"/><circle cx="4" cy="12" r="1" fill="currentColor"/><circle cx="4" cy="18" r="1" fill="currentColor"/></svg>接入记录</button>
+      <p class="side-foot">SPACE CLOUD</p>
+    </aside>
+    <div class="admin-content">
+      <section class="panel" id="panel-overview">
+        <div class="panel-head">
+          <h2>运行总览</h2>
+          <div class="tabs" id="rangeTabs" role="tablist" aria-label="时间范围">
+            <button class="tab active" data-range="7" role="tab" aria-selected="true">近 7 天</button>
+            <button class="tab" data-range="30" role="tab" aria-selected="false">近 30 天</button>
           </div>
         </div>
-        <section class="explore wrap enter later">
-          <div class="explore-head"><h2>探索 Aithru 应用</h2></div>
-          <div class="index" aria-label="应用介绍">
-            <button data-app="drive" aria-pressed="true">
-              <img src="/static/space/drive.svg" alt="" />云盘</button
-            ><button data-app="knowledge" aria-pressed="false">
-              <img src="/static/space/knowledge.svg" alt="" />知识库</button
-            ><button data-app="page" aria-pressed="false">
-              <img src="/static/space/page.svg" alt="" />页面</button
-            ><button data-app="agenda" aria-pressed="false">
-              <img src="/static/space/agenda.svg" alt="" />日程</button
-            ><button data-app="agent" aria-pressed="false">
-              <img src="/static/space/agent.svg" alt="" />智能体
-            </button>
-          </div>
-          <p id="sp-desc" class="desc" aria-live="polite">
-            在云盘中归集项目文件，按组织权限查阅和分享同一份资料。
-          </p>
-        </section>
+        <div class="stat-grid" id="statGrid"></div>
+        <div class="chart-grid">
+          <article class="card chart-card trend-card">
+            <header><h3>连接趋势</h3><span class="hint">上线 · 断开 / 次</span></header>
+            <div class="chart-box" id="chartTrend"></div>
+          </article>
+          <article class="card chart-card">
+            <header><h3>组织状态</h3></header>
+            <div class="donut-wrap" id="chartStatus"></div>
+          </article>
+          <article class="card chart-card">
+            <header><h3>隧道档位</h3><span class="hint">出口数</span></header>
+            <div id="chartTiers"></div>
+          </article>
+          <article class="card chart-card">
+            <header><h3>公网会话</h3><span class="hint">按组织</span></header>
+            <div id="chartSessions"></div>
+          </article>
+          <article class="card chart-card">
+            <header><h3>接入事件</h3><span class="hint">类型分布</span></header>
+            <div id="chartEvents"></div>
+          </article>
+          <article class="card chart-card users-chart">
+            <header><h3>有效会话用户</h3><span class="hint">按组织</span></header>
+            <div id="chartActiveUsers"></div>
+          </article>
+        </div>
       </section>
-      <section class="entry" data-view="login" hidden>
-        <aside class="identity">
-          <span class="mono">Aithru Space</span
-          ><img src="/static/space/space-gate.webp" alt="" />
-          <h2>组织工作空间</h2>
-        </aside>
-        <form class="formarea enter" id="member">
-          <h2>登录组织</h2>
-          <p>使用你在组织内已有的账号。</p>
-          <label
-            >组织标识<input name="org" required autocomplete="organization"
-          /></label>
-          <label
-            >邮箱或工号<input
-              name="identifier"
-              required
-              autocomplete="username" /></label
-          ><label
-            >密码<input
-              name="password"
-              type="password"
-              required
-              autocomplete="current-password"
-          /></label>
-          <label hidden id="new-password"
-            >新密码<input
-              name="newPassword"
-              type="password"
-              autocomplete="new-password"
-              minlength="8" /></label
-          ><button class="primary">进入工作空间 →</button>
-        </form>
-      </section>
-      <section data-view="ops" hidden>
-        <form class="formarea opslogin enter" id="admin-login">
-          <h2>运维登录</h2>
-          <p>使用独立的 Cloud 管理员账号。</p>
-          <label
-            >管理员账号<input
-              name="Login"{{if .}} value="admin"{{end}}
-              autocomplete="username"
-              required /></label
-          ><label
-            >密码<input
-              name="Password"{{if .}} value="{{.}}"{{end}}
-              type="password"
-              autocomplete="current-password"
-              required /></label
-          ><button class="primary">进入管理后台 →</button>
-        </form>
-      </section>
-      <section class="console" data-view="console" hidden>
-        <aside class="rail">
-          <small>Space 运维</small
-          ><button data-tab="orgs" aria-pressed="true">组织与出口</button
-          ><button data-tab="logs" aria-pressed="false">接入记录</button>
-        </aside>
-        <article class="board">
-          <a id="back-orgs" href="/admin/" hidden>← 全部组织</a>
+
+      <section class="panel" id="panel-orgs" hidden>
+        <a class="btn btn-ghost btn-sm" id="back-orgs" href="/admin/#orgs" hidden>← 全部组织</a>
+        <div class="panel-head">
           <h2 id="board-title">组织与出口</h2>
-          <div id="org-pane">
-            <div id="metrics" aria-live="polite"></div>
-            <div class="tools">
-              <button id="create">创建公网组织</button
-              ><button id="refresh">刷新</button>
+          <div class="panel-tools">
+            <div id="org-filters" class="panel-tools">
+              <div class="search-wrap"><label class="input-label" for="org-search">搜索</label>
+                <input class="input" id="org-search" type="search" placeholder="名称 / 标识 / ID"></div>
+              <select id="org-status" class="input" aria-label="组织状态"><option value="">全部状态</option><option>在线</option><option>离线</option><option>待注册</option><option>注册码失效</option><option>尚无入口</option><option>已停用</option></select>
             </div>
-            <div id="org-filters" class="filters">
-              <label>查找组织<input id="org-search" type="search" placeholder="名称、登录标识、组织 ID 或出口标识" /></label>
-              <label>接入状态<select id="org-status"><option value="">全部状态</option><option>在线</option><option>离线</option><option>待注册</option><option>注册码失效</option><option>尚无入口</option><option>已停用</option></select></label>
-            </div>
-            <div id="organization-list"></div>
+            <button class="btn btn-secondary" id="refresh">刷新</button>
+            <button class="btn btn-secondary" id="issue" disabled>签发注册码</button>
+            <button class="btn btn-primary" id="create">创建组织</button>
+          </div>
+        </div>
+            <div class="list-head" id="org-columns"><span>组织</span><span>组织 ID</span><span>出口</span><span>会话</span></div>
+            <div class="rows" id="organization-list"></div>
             <div id="binding-detail" aria-live="polite"></div>
-          </div>
-          <div id="log-pane" hidden>
-            <div class="filters"><label>组织<select id="log-org"></select></label><label id="binding-filter" hidden>入口<select id="log-binding"></select></label><button id="log-refresh">刷新记录</button></div>
-            <div id="events" aria-live="polite"></div>
-            <button id="more-events" hidden>加载更早记录</button>
-          </div>
-        </article>
+</section>
+      <section class="panel" id="panel-users" hidden>
+        <div class="panel-head"><h2>用户活动</h2><div class="tabs" id="userTabs">
+          <button class="tab active" data-users="sessions">公网会话</button>
+          <button class="tab" data-users="activity">组织活动</button>
+          <button class="tab" data-users="lan">内网用户</button>
+        </div></div>
+        <div class="stat-grid uv-stats" id="user-stats" hidden></div>
+        <div class="filters" id="user-filter"><label>组织<select id="user-org"></select></label><button id="user-refresh">刷新</button></div><div id="user-content"></div>
       </section>
-      <dialog id="organization-dialog">
+      <section class="panel" id="panel-records" hidden>
+        <div class="panel-head"><h2>接入记录</h2>
+          <div class="panel-tools">
+            <label class="search-wrap"><span class="input-label">组织</span><select class="input" id="log-org"></select></label>
+            <label class="search-wrap" id="binding-filter" hidden><span class="input-label">入口</span><select class="input" id="log-binding"></select></label>
+            <button class="btn btn-secondary" id="log-refresh">刷新记录</button>
+          </div>
+        </div>
+        <div class="list-head event-columns"><span>时间</span><span>组织</span><span>类型</span><span>操作者</span></div>
+        <div class="rows" id="events" aria-live="polite"></div>
+        <button class="btn btn-secondary" id="more-events" hidden>加载更早记录</button>
+      </section></div></div>      <dialog class="dlg" id="organization-dialog">
         <form id="organization-form">
           <h2 id="org-dialog-title">创建公网组织</h2>
           <label>公网组织标识<input name="Org" required pattern="[a-z0-9][a-z0-9_\-]{0,62}" /></label>
@@ -147,15 +419,11 @@
           <p id="organization-error" role="alert"></p>
         </form>
       </dialog>
-      <dialog id="registration">
+      <dialog class="dlg" id="registration">
         <form id="grant-form">
           <h2 id="grant-title">创建接入入口</h2>
-          <label
-            >公网组织标识<input readonly
-              required
-              name="Org"
-              pattern="[a-z0-9][a-z0-9_\-]{0,62}" /></label
-          ><label>出口标识<input required name="Gateway" /></label
+          <label>公网组织<select name="Org" required></select></label>
+          <label>出口标识<input required name="Gateway" /></label
           ><label>Platform 组织 ID（旧部署可填写原 ID）<input required name="LocalOrg" /></label
           ><input type="hidden" name="Purpose" /><input
             type="hidden"
@@ -175,17 +443,5 @@
         <p id="grant-error" role="alert"></p>
       </dialog>
       <div id="feedback" role="status" aria-live="polite"></div>
-      <section class="about wrap" id="sp-info" hidden>
-        <h2>组织如何接入？</h2>
-        <p>
-          组织的 Gateway 主动连接
-          Space。外出时通过组织标识找到工作空间，在办公室也可以直接打开内网地址。组织可沿用自己的本地系统和权限，无需自备公网域名。
-        </p>
-      </section>
-      <footer class="bottom wrap">
-        <button data-info>组织如何接入？</button
-        ><button data-nav="/admin/login">平台运维 ↗</button>
-      </footer>
-    </div>
-  </body>
-</html>
+</div>{{end}}
+</body></html>

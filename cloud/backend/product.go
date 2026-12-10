@@ -19,6 +19,7 @@ import (
 	"github.com/vinsonws/aithru-space/cloud/backend/internal/access"
 	"github.com/vinsonws/aithru-space/cloud/web"
 	"github.com/vinsonws/aithru-space/shared/credential"
+	"github.com/vinsonws/aithru-space/shared/loginpage"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -124,7 +125,8 @@ func (c *cloud) mountProduct(top *http.ServeMux) {
 	index := template.Must(template.ParseFS(web.Files, "index.html"))
 	assets, _ := fs.Sub(web.Files, "assets")
 	mux.Handle("GET /static/space/", http.StripPrefix("/static/space/", http.FileServer(http.FS(assets))))
-	for _, page := range []string{"/{$}", "/login", "/admin/login", "/admin/{$}", "/admin/orgs/{org}"} {
+	loginpage.Mount(mux, true)
+	for _, page := range []string{"/{$}", "/admin/login", "/admin/{$}", "/admin/orgs/{org}"} {
 		mux.HandleFunc("GET "+page, func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/admin/" || r.PathValue("org") != "" {
 				if _, err := c.admin(r); err != nil {
@@ -148,11 +150,14 @@ func (c *cloud) mountProduct(top *http.ServeMux) {
 				}
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			password := ""
-			if r.URL.Path == "/admin/login" {
-				password = devAdminPassword
+			view, script, password := "console", "space.js", ""
+			if r.URL.Path == "/" {
+				view, script = "home", "home.js"
 			}
-			if err := index.Execute(w, password); err != nil {
+			if r.URL.Path == "/admin/login" {
+				view, script, password = "ops", "ops.js", devAdminPassword
+			}
+			if err := index.Execute(w, struct{ View, Script, Password string }{view, script, password}); err != nil {
 				log.Printf("render Cloud page: %v", err)
 			}
 		})
@@ -306,13 +311,18 @@ func (c *cloud) adminLogin(w http.ResponseWriter, r *http.Request) {
 
 func (c *cloud) adminState(w http.ResponseWriter, r *http.Request) {
 	const query = `SELECT coalesce(json_agg(row_to_json(x) ORDER BY x.code),'[]') FROM (
- SELECT o.id,o.org_code code,o.display_name name,o.enabled,coalesce((SELECT json_agg(row_to_json(y) ORDER BY y.state,y.created_at DESC,y.id) FROM (
+ SELECT o.id,o.org_code code,o.display_name name,o.enabled,
+ counts.sessions,counts.users,coalesce((SELECT json_agg(row_to_json(y) ORDER BY y.state,y.created_at DESC,y.id) FROM (
  SELECT b.id,b.state,b.gateway_identifier gateway,b.local_org_id local_org,b.created_at,b.activated_at,b.retired_at,
  (SELECT max(occurred_at) FROM audit_event WHERE action='gateway.online' AND binding_id=b.id) last_online,
  (SELECT action FROM audit_event WHERE action IN ('gateway.online','gateway.disconnected') AND binding_id=b.id ORDER BY occurred_at DESC LIMIT 1) last_connection_event,
  coalesce((SELECT json_agg(k.id) FROM gateway_credential k WHERE k.binding_id=b.id AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())),'[]') credentials,
  coalesce((SELECT json_agg(g.id) FROM registration_grant g WHERE g.binding_id=b.id AND used_at IS NULL AND revoked_at IS NULL AND expires_at>now()),'[]') grants
- FROM gateway_binding b WHERE b.org_id=o.id AND (b.state<>'retired' OR $1<>'') ) y),'[]') bindings FROM organization o WHERE $1='' OR o.org_code=$1) x`
+ FROM gateway_binding b WHERE b.org_id=o.id AND (b.state<>'retired' OR $1<>'') ) y),'[]') bindings FROM organization o
+ LEFT JOIN LATERAL (SELECT count(*) sessions,count(DISTINCT s.local_user_id) users
+ FROM remote_session s JOIN gateway_binding b ON b.id=s.binding_id WHERE b.org_id=o.id AND o.enabled
+ AND b.state='active' AND s.revoked_at IS NULL AND s.expires_at>now()) counts ON true
+ WHERE $1='' OR o.org_code=$1) x`
 	org := r.URL.Query().Get("org")
 	var orgs, events json.RawMessage
 	if err := c.db.QueryRowContext(r.Context(), query, org).Scan(&orgs); err != nil {
@@ -327,15 +337,17 @@ func (c *cloud) adminState(w http.ResponseWriter, r *http.Request) {
 		appError(w, err)
 		return
 	}
+	protocols := map[string]string{}
 	online := map[string]string{}
 	c.mu.RLock()
 	for id, a := range c.active {
 		if org == "" || a.identity.Org == org {
+			protocols[id] = a.protocol
 			online[id] = a.identity.Credential
 		}
 	}
 	c.mu.RUnlock()
-	jsonOut(w, map[string]any{"organizations": orgs, "events": events, "online": online})
+	jsonOut(w, map[string]any{"organizations": orgs, "events": events, "online": online, "protocols": protocols})
 }
 
 func (c *cloud) adminSessions(w http.ResponseWriter, r *http.Request) {

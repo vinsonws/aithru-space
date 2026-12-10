@@ -30,7 +30,7 @@
 
 配置了 Platform 上游时，Gateway 会在启动时请求该地址下的 `/api/system/bootstrap/status`。接口须在 3 秒内返回 HTTP 200 并确认 Platform 已完成初始化。检查失败时，终端显示原因，启动在注册出口前结束。
 
-打开 [Cloud 组织登录页](https://localhost:18443/login)，组织栏填 `east`，使用该 Platform 组织中已有成员的账号和密码。接入已有 Platform 时，如果其组织 ID 与后台显示的 Cloud 组织 ID 不同，首次运行请在 `platform=` 前加上 `-local-org 原组织ID`。已有活动入口会沿用上次绑定。Cloud 的组织标识允许 1 至 63 个小写字母、数字、下划线或连字符，首字符为字母或数字。
+打开 [Cloud 组织登录页](https://localhost:18443/login)，组织名称栏填写公网组织名称或登录标识（例如 `east`）。如提示重名，填写唯一的组织登录标识。使用该 Platform 组织中已有成员的账号和密码。接入已有 Platform 时，如果其组织 ID 与后台显示的 Cloud 组织 ID 不同，首次运行请在 `platform=` 前加上 `-local-org 原组织ID`。已有活动入口会沿用上次绑定。Cloud 的组织标识允许 1 至 63 个小写字母、数字、下划线或连字符，首字符为字母或数字。
 
 Cloud 和 Gateway 可以按任意顺序启动。若更改 Cloud 的 `SPACE_DEV_PORT` 或 `SPACE_DEV_DIR`，启动 Gateway 时使用相同设置。终端显示 `online transport=wss` 后，可在 Cloud 管理后台按 org 查看活动出口。停止 Gateway 后，注册历史保留在测试数据库。
 
@@ -82,7 +82,7 @@ Platform 的 Web 入口用于页面转发。登录、会话恢复、校验和活
 
 4. 在后台点“刷新”，确认活动出口显示在线。Gateway 后续重启沿用相同身份文件，可省略 `-registration-code-file`。容器部署需持久挂载身份文件所在目录（包括注册中的 `.pending` 文件）。若兑换提交后响应丢失，使用同一目录重试会验证已登记的候选凭证。
 
-组织成员在 `/login` 输入 org 和本地账号，登录后直接进入同域 `/space/apps`。开发地址为 `https://localhost:18443/space/apps`，公网默认地址为 `https://space.ailink.work/space/apps`。入口反向代理保留 Host 并支持 WebSocket Upgrade。使用 `SPACE_PUBLIC_URL` 指定部署的 HTTPS 来源。
+组织成员在 `/login` 输入公网组织名称或登录标识，再输入本地账号，登录后直接进入同域 `/space/apps`。开发地址为 `https://localhost:18443/space/apps`，公网默认地址为 `https://space.ailink.work/space/apps`。入口反向代理保留 Host 并支持 WebSocket Upgrade。使用 `SPACE_PUBLIC_URL` 指定部署的 HTTPS 来源。
 
 部署时同时更新 Cloud 和支持 `/space` 基础路径的 Platform 前端。Cloud 把 `/space/apps` 经当前组织的 Gateway 转发到 Platform 的 `/apps`，Platform 的 API 从 `/space/api/` 访问。Platform 构建文件使用 `/assets/`，Cloud 自身的资源使用 `/static/space/`。内网通过 Gateway 访问同样使用 `/space/apps`。
 

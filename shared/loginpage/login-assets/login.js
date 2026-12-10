@@ -2,6 +2,7 @@ import { messages } from './messages.js';
 
 const form = document.querySelector('#login');
 const fields = form.elements;
+if (fields.org) fields.org.value = new URLSearchParams(location.search).get('org') || '';
 const change = document.querySelector('#change');
 const submit = form.querySelector('[type=submit]');
 const error = document.querySelector('#error');
@@ -22,6 +23,8 @@ let locale = supported.includes(storedLocale) ? storedLocale : browserLocale || 
 const storedTheme = saved('theme');
 let theme = ['light', 'dark'].includes(storedTheme) ? storedTheme : 'system';
 let errorKey = '';
+let serverError = '';
+let requireOrgCode = false;
 
 function renderForm() {
   const t = messages[locale];
@@ -32,7 +35,7 @@ function renderForm() {
   } else {
     submit.textContent = submit.disabled ? t.changeSubmitting : t.changeSubmit;
   }
-  error.textContent = t[errorKey] || '';
+  error.textContent = serverError || t[errorKey] || '';
 }
 
 function renderPreferences() {
@@ -41,6 +44,10 @@ function renderPreferences() {
   document.documentElement.classList.toggle('dark', theme === 'dark' || (theme === 'system' && systemTheme.matches));
   document.title = t.title + ' · Aithru Space';
   document.querySelectorAll('[data-text]').forEach(el => { el.textContent = t[el.dataset.text]; });
+  if (fields.org) {
+    document.querySelector('label[for=org]').textContent = requireOrgCode ? t.orgCode : t.org;
+    fields.org.placeholder = requireOrgCode ? t.orgCodePlaceholder : t.orgPlaceholder;
+  }
   fields.identifier.placeholder = t.identifierPlaceholder;
   document.querySelector('[aria-controls="theme-menu"] use').setAttribute('href', '#' + theme);
   for (const item of document.querySelectorAll('[role=menuitemradio]')) {
@@ -114,9 +121,16 @@ for (const toggle of document.querySelectorAll('.reveal')) {
   });
 }
 
+function post(url, body) {
+  return fetch(url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+}
+
 form.addEventListener('submit', async event => {
   event.preventDefault();
   if (submit.disabled) return;
+  serverError = '';
   const body = { identifier: fields.identifier.value, password: fields.password.value };
   if (!change.hidden) {
     if (fields.newPassword.value !== fields.confirmPassword.value) {
@@ -129,29 +143,64 @@ form.addEventListener('submit', async event => {
   }
   errorKey = '';
   submit.disabled = true;
+  fields.credentials.disabled = true;
   renderForm();
   try {
-    const response = await fetch(form.action, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
-    });
-    const data = await response.json();
-    if (response.ok && !data.mfaRequired && data.user?.id && data.currentOrg?.id) {
-      location.replace('/space');
-      return;
+    const org = fields.org;
+    if (org && change.hidden) {
+      const start = await post('/api/auth/start', requireOrgCode ? { Org: org.value } : { OrgName: org.value });
+      if (!start.ok) {
+        if (start.status === 409) {
+          requireOrgCode = true;
+          errorKey = 'ambiguousOrg';
+          renderPreferences();
+          fields.credentials.disabled = false;
+          org.focus();
+          org.select();
+        } else {
+          serverError = (await start.text()).trim();
+          errorKey = 'failed';
+        }
+        return;
+      }
     }
-    const code = data.error?.code;
+
+    const response = await post(form.action, body);
+    let code;
+    if (org) {
+      if (response.status === 204) {
+        location.replace('/space/apps');
+        return;
+      }
+      if (response.status === 428) {
+        code = 'AITHRU_AUTH_PASSWORD_CHANGE_REQUIRED';
+      } else {
+        serverError = (await response.text()).trim();
+        if (!change.hidden) {
+          fields.credentials.hidden = fields.credentials.disabled = false;
+          change.hidden = change.disabled = true;
+          fields.newPassword.value = fields.confirmPassword.value = '';
+        }
+      }
+    } else {
+      const data = await response.json();
+      if (response.ok && !data.mfaRequired && data.user?.id && data.currentOrg?.id) {
+        location.replace('/space');
+        return;
+      }
+      code = data.mfaRequired ? 'mfa' : data.error?.code;
+    }
     if (code === 'AITHRU_AUTH_PASSWORD_CHANGE_REQUIRED') {
       fields.credentials.hidden = fields.credentials.disabled = true;
       change.hidden = change.disabled = false;
       fields.newPassword.focus();
-    } else if (data.mfaRequired) {
-      errorKey = 'mfa';
     } else {
       errorKey = Object.hasOwn(messages[locale], code) ? code : 'failed';
     }
   } catch {
     errorKey = 'network';
   } finally {
+    fields.credentials.disabled = !change.hidden;
     submit.disabled = false;
     renderForm();
   }

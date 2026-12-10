@@ -168,7 +168,8 @@ def suite():
             return req(admin,"/admin/login")
         page = until(admin_page, seconds=180)
         assert b'name="Login" value="admin"' in page and b'name="Password" value="123456"' in page
-        assert b'123456' not in req(member,"/login")
+        login_page = req(member, "/login")
+        assert b'123456' not in login_page and b'name="org"' in login_page
         req(member,"/api/admin/state",want=401)
         req(admin,"/api/admin/login",{"Login":"admin","Password":"123456"},204)
         def portal_request(client,path,body=None,source=None,want=200,bearer=None):
@@ -441,7 +442,10 @@ def suite():
         (original,) = req(admin, sessions_url)
         assert set(original) == {"id", "local_user_id", "expires_at"}
         other = browser()
-        req(other, "/api/auth/start", {"Org": "east"}, 204)
+        req(other, "/api/auth/start", {"OrgName": " 东区运营 "}, 204)
+        create_org("east-namesake", "东区运营")
+        req(browser(), "/api/auth/start", {"OrgName": "东区运营"}, 409)
+        req(browser(), "/api/auth/start", {"Org": "east"}, 204)
         req(other, "/api/auth/login", {"Identifier":"00127", "Password":"fixture-password"}, 204)
         enter_portal(other)
         sid = next(row["id"] for row in req(admin, sessions_url) if row["id"] != original["id"])

@@ -6,7 +6,7 @@ Cloud 使用 PostgreSQL 保存公网接入状态。Gateway 首版使用持久化
 
 ## 核心关系
 
-Cloud 创建组织时生成 UUID。新应用配置使用 `organization.id` 和 `display_name`；用户登录时填写单独的 `org_code`。接入入口通过 `gateway_binding.org_id` 关联公网组织，并用 `local_org_id` 保存相应 Platform 的内网组织 ID。内网 ID 只在所绑定的目标系统内解释。开户后、首次注册前可以没有出口；开通后，同一时刻最多有一个生效的出口绑定。把“一次绑定”作为独立记录，可以同时表达注册中、当前使用和已退役的出口，并保留每个公网会话实际登录的目标。
+Cloud 创建组织时生成 UUID。新应用配置使用 `organization.id` 和 `display_name`；用户登录时可填写公网组织名称或唯一的 `org_code`。接入入口通过 `gateway_binding.org_id` 关联公网组织，并用 `local_org_id` 保存相应 Platform 的内网组织 ID。内网 ID 只在所绑定的目标系统内解释。开户后、首次注册前可以没有出口；开通后，同一时刻最多有一个生效的出口绑定。把“一次绑定”作为独立记录，可以同时表达注册中、当前使用和已退役的出口，并保留每个公网会话实际登录的目标。
 
 例如，组织 `east` 通过绑定 A 访问本地系统。增加一台 Drive 服务器只改 Gateway 的上游配置。Gateway 进程重启也继续使用 A。只有管理员批准更换整个出口身份时才创建绑定 B。原来在 A 上登录的浏览器始终引用 A，切换到 B 后需要重新登录。
 
@@ -16,7 +16,7 @@ Cloud 创建组织时生成 UUID。新应用配置使用 `organization.id` 和 `
 
 | 表 | 主要字段 | 约束与用途 |
 | --- | --- | --- |
-| `organization` | `id, org_code, display_name, enabled` | 公网登录按规范化后的 `org_code` 唯一查找，其他表引用稳定的 `id`。组织停用后停止公网接入。 |
+| `organization` | `id, org_code, display_name, enabled` | 公网登录按显示名称或规范化的 `org_code` 查找；匹配多个组织时要求输入唯一标识，其他表引用稳定的 `id`。组织停用后停止公网接入。 |
 | `gateway_binding` | `id, org_id, gateway_identifier, local_org_id, state, replaces_id, created_at, activated_at, retired_at` | `gateway_identifier` 是注册时核对的出口标识，可沿用现有设备号。`local_org_id` 首次开通时默认取 Cloud 组织 UUID，接入旧部署时可指定原组织 ID。更换出口时默认沿用活动绑定的值。绑定生效后归属和目标不可修改。 |
 | `registration_grant` | `id, binding_id, issued_by, purpose, code_digest, expires_at, used_at, revoked_at` | 一次性授权固定到一个绑定，`purpose` 区分激活待注册绑定和更新活动绑定的凭证。`issued_by` 引用 Cloud 管理员。高熵随机码只保存唯一摘要。 |
 | `gateway_credential` | `id, binding_id, auth_method, secret_digest, created_at, expires_at, revoked_at` | 出口长期凭证与注册码分开管理。首版使用随机 Bearer 令牌。主键为 Gateway 生成的凭证 ID，Cloud 保存 32 字节 SHA-256 摘要，Gateway 持有原始密钥。一次正常轮换允许新旧凭证在限定时间内并存。 |

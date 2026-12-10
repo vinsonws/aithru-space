@@ -1,5 +1,11 @@
 export const messages = {
   "zh-CN": {
+    "back": "← 返回首页",
+    "org": "组织名称",
+    "orgPlaceholder": "请输入组织名称或登录标识",
+    "orgCode": "组织登录标识",
+    "orgCodePlaceholder": "请输入唯一的组织登录标识",
+    "ambiguousOrg": "有多个组织匹配，请填写组织登录标识。",
     "title": "登录",
     "description": "输入账号信息以访问 Aithru Space。",
     "identifier": "邮箱或工号",
@@ -32,6 +38,12 @@ export const messages = {
     "AITHRU_AUTH_PASSWORD_POLICY_VIOLATION": "新密码不符合当前密码策略"
   },
   "en-US": {
+    "back": "← Back to home",
+    "org": "Organization name",
+    "orgPlaceholder": "Enter organization name or sign-in code",
+    "orgCode": "Organization sign-in code",
+    "orgCodePlaceholder": "Enter the unique organization sign-in code",
+    "ambiguousOrg": "Multiple organizations match. Enter your organization’s sign-in code.",
     "title": "Sign in",
     "description": "Enter your credentials to access Aithru Space.",
     "identifier": "Email or employee number",
@@ -64,6 +76,12 @@ export const messages = {
     "AITHRU_AUTH_PASSWORD_POLICY_VIOLATION": "Password does not meet the current password policy"
   },
   "ja-JP": {
+    "back": "← ホームに戻る",
+    "org": "組織名",
+    "orgPlaceholder": "組織名またはログイン識別子を入力",
+    "orgCode": "組織のログイン識別子",
+    "orgCodePlaceholder": "組織の一意のログイン識別子を入力",
+    "ambiguousOrg": "複数の組織が一致しました。組織のログイン識別子を入力してください。",
     "title": "サインイン",
     "description": "認証情報を入力してAithru Space にアクセスします。",
     "identifier": "メールアドレスまたは社員番号",

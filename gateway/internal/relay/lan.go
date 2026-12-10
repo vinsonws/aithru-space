@@ -2,7 +2,6 @@ package relay
 
 import (
 	"context"
-	"embed"
 	"errors"
 	"fmt"
 	"net"
@@ -10,6 +9,8 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+
+	"github.com/vinsonws/aithru-space/shared/loginpage"
 )
 
 // Match the complete browser authority. Unknown hosts have no upstream.
@@ -75,12 +76,6 @@ func (routes Routes) LANHandler(statusHost string, sites []string, ipSite string
 	}), nil
 }
 
-//go:embed login.html
-var lanLoginPage string
-
-//go:embed login-assets
-var loginAssets embed.FS
-
 func lanWorkspace(platform http.Handler, auth *gatewayAuth) http.Handler {
 	mux := http.NewServeMux()
 	entry := func(w http.ResponseWriter, r *http.Request) {
@@ -110,12 +105,7 @@ func lanWorkspace(platform http.Handler, auth *gatewayAuth) http.Handler {
 	mux.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/space/login", http.StatusFound)
 	})
-	mux.Handle("GET /space/login-assets/{file}", http.StripPrefix("/space", http.FileServerFS(loginAssets)))
-	mux.HandleFunc("GET /space/login", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprint(w, lanLoginPage)
-	})
+	loginpage.Mount(mux, false)
 	mux.Handle("/", platform)
 	inner := http.StripPrefix("/space", platform)
 	mux.HandleFunc("/space/", func(w http.ResponseWriter, r *http.Request) {

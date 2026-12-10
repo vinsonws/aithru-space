@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>登录 · Aithru Space</title>
-  <link rel="icon" href="/space/login-assets/logo.svg">
-  <link rel="stylesheet" href="/space/login-assets/login.css">
-  <link rel="stylesheet" href="/assets/fonts/typography.css" media="print" onload="this.media='all'">
-  <script type="module" src="/space/login-assets/login.js"></script>
+  <link rel="icon" href="{{.Prefix}}/login-assets/logo.svg">
+  <link rel="stylesheet" href="{{.Prefix}}/login-assets/login.css">
+  {{if .Cloud}}<link rel="stylesheet" href="/static/space/login-fonts/typography.css">{{else}}<link rel="stylesheet" href="/assets/fonts/typography.css" media="print" onload="this.media='all'">{{end}}
+  <script type="module" src="{{.Prefix}}/login-assets/login.js"></script>
 </head>
 <body>
-  <svg aria-hidden="true" hidden style="display:none">
+  <svg aria-hidden="true" hidden>
       <symbol id="languages" viewBox="0 0 24 24"><path d="m5 8 6 6"></path><path d="m4 14 6-6 2-3"></path><path d="M2 5h12"></path><path d="M7 2h1"></path><path d="m22 22-5-10-5 10"></path><path d="M14 18h6"></path></symbol>
       <symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"></path></symbol>
       <symbol id="light" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path></symbol>
@@ -44,6 +44,7 @@
         </div>
       </div>
     </div>
+    {{if .Cloud}}<div class="cloud-login-column">{{end}}
     <main class="auth-page__main">
       <p class="auth-page__brand">Aithru Space</p>
       <section class="login-form" aria-labelledby="login-title">
@@ -51,8 +52,12 @@
           <h1 id="login-title">登录</h1>
           <p id="description">输入账号信息以访问 Aithru Space。</p>
         </header>
-        <form id="login" method="post" action="/space/api/auth/session/login">
+        <form id="login" method="post" action="{{if .Cloud}}/api/auth/login{{else}}/space/api/auth/session/login{{end}}">
           <fieldset id="credentials" aria-labelledby="login-title">
+            {{if .Cloud}}<div class="field">
+              <label for="org" data-text="org">组织名称</label>
+              <input id="org" name="org" autocomplete="organization" placeholder="请输入组织名称或登录标识" required>
+            </div>{{end}}
             <div class="field">
               <label for="identifier" data-text="identifier">邮箱或工号</label>
               <input id="identifier" name="identifier" autocomplete="username" maxlength="320" placeholder="请输入邮箱或工号" required>
@@ -87,6 +92,7 @@
         <noscript>请启用 JavaScript 以登录工作台。</noscript>
       </section>
     </main>
+    {{if .Cloud}}<a class="cloud-home" href="/" data-text="back">← 返回首页</a></div>{{end}}
   </div>
 </body>
 </html>

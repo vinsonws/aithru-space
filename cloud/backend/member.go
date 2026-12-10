@@ -91,10 +91,25 @@ var errChangePassword = errors.New("需要修改初始密码")
 type memberTarget struct{ Org, Binding, Local string }
 
 func (c *cloud) startLogin(w http.ResponseWriter, r *http.Request) {
-	var v struct{ Org string }
-	if decode(r, &v) != nil {
+	var v struct{ Org, OrgName string }
+	if decode(r, &v) != nil || (v.Org == "") == (v.OrgName == "") {
 		http.Error(w, "组织标识有误", 400)
 		return
+	}
+	if v.OrgName != "" {
+		// Resolve the name before checking availability. An offline namesake
+		// must never send the member's credentials to a different organization.
+		var matches int
+		err := c.db.QueryRowContext(r.Context(), `SELECT count(*), coalesce(min(org_code), '') FROM organization
+			WHERE display_name=trim($1) OR org_code=lower(trim($1))`, v.OrgName).Scan(&matches, &v.Org)
+		if err != nil {
+			appError(w, err)
+			return
+		}
+		if matches > 1 {
+			http.Error(w, "组织名称匹配多个组织，请使用组织登录标识", http.StatusConflict)
+			return
+		}
 	}
 	token, digest := credential.Token()
 	var binding string

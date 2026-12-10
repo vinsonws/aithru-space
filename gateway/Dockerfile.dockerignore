@@ -11,7 +11,7 @@
 !gateway/internal/
 !gateway/internal/**/
 !gateway/internal/**/*.go
-!gateway/internal/relay/login.html
-!gateway/internal/relay/login-assets/**
+!shared/loginpage/login.html
+!shared/loginpage/login-assets/**
 !gateway/deploy/
 !gateway/deploy/entrypoint.sh

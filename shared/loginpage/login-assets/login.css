@@ -101,3 +101,8 @@ button:disabled { opacity: .5; cursor: default; }
 .preference-menu [aria-checked=true] .check { margin-left: auto; }
 .preference-menu [aria-checked=false] .check { display: none; }
 @media (max-height: 540px) { .auth-page { padding-top: 54px; } }
+@media (max-height: 640px) { .auth-page:has(#org) { padding-top: 54px; } }
+
+.cloud-login-column { width:100%; display:grid; justify-items:center; gap:16px; }
+.cloud-home { color:rgba(255,255,255,.75); font:600 11px/1.6 ui-monospace,monospace; letter-spacing:.04em; text-decoration:none; }
+.cloud-home:hover { color:white; }
