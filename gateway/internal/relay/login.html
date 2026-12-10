@@ -3,91 +3,90 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>登录 · Aithru Gateway</title>
-  <style>
-    * { box-sizing: border-box; }
-    body { margin: 0; min-height: 100svh; display: grid; place-items: center; background: #f4f6f9; color: #182335; font: 1rem/1.55 Inter, system-ui, sans-serif; }
-    main { width: min(24rem, calc(100% - 2rem)); padding: 2rem; background: white; border: 1px solid #d9dfe8; border-radius: 1rem; }
-    h1 { margin: 0 0 1.5rem; font-size: 1.65rem; }
-    label { display: block; margin-top: 1rem; }
-    input, button { width: 100%; padding: .65rem .8rem; border: 1px solid #adb9c9; border-radius: .4rem; font: inherit; }
-    input { margin-top: .3rem; }
-    button { margin-top: 1.4rem; background: #244782; color: white; border: 0; cursor: pointer; }
-    button:disabled { opacity: .65; }
-    [role="alert"] { color: #992e25; margin-bottom: 0; }
-    [role="alert"]:empty { display: none; }
-  </style>
+  <title>登录 · Aithru Space</title>
+  <link rel="icon" href="/space/login-assets/logo.svg">
+  <link rel="stylesheet" href="/space/login-assets/login.css">
+  <link rel="stylesheet" href="/assets/fonts/typography.css" media="print" onload="this.media='all'">
+  <script type="module" src="/space/login-assets/login.js"></script>
 </head>
 <body>
-  <main>
-    <h1>登录 Aithru</h1>
-    <form id="login" method="post" action="/space/api/auth/session/login">
-      <label>邮箱或工号<input name="identifier" autocomplete="username" maxlength="320" required></label>
-      <label>密码<input name="password" type="password" autocomplete="current-password" maxlength="200" required></label>
-      <fieldset id="change" hidden disabled>
-        <legend>首次登录请设置新密码</legend>
-        <label>新密码<input name="newPassword" type="password" autocomplete="new-password" minlength="8" maxlength="200" required></label>
-        <label>确认新密码<input name="confirmPassword" type="password" autocomplete="new-password" required></label>
-      </fieldset>
-      <p role="alert" id="error"></p>
-      <button type="submit">登录</button>
-    </form>
-    <noscript>请启用 JavaScript 以登录工作台。</noscript>
-  </main>
-  <script>
-    const form = document.querySelector('#login');
-    const change = document.querySelector('#change');
-    const error = document.querySelector('#error');
-    const button = form.querySelector('button');
-    const messages = {
-      AITHRU_AUTH_INVALID_CREDENTIALS: '邮箱、工号或密码不正确。',
-      AITHRU_AUTH_LOGIN_LOCKED: '账号暂时锁定，请稍后重试。',
-      AITHRU_AUTH_USER_DISABLED: '账号已停用，请联系管理员。',
-      AITHRU_AUTH_ORG_MEMBER_REQUIRED: '当前账号没有组织访问权限。',
-      AITHRU_AUTH_PASSWORD_REUSE: '新密码需要与原密码不同。',
-      AITHRU_AUTH_PASSWORD_POLICY_VIOLATION: '新密码不符合组织的密码要求。'
-    };
-    form.addEventListener('submit', async event => {
-      event.preventDefault();
-      if (button.disabled) return;
-      const fields = form.elements;
-      const body = { identifier: fields.identifier.value, password: fields.password.value };
-      if (!change.disabled) {
-        if (fields.newPassword.value !== fields.confirmPassword.value) {
-          error.textContent = '两次输入的新密码不一致。';
-          fields.confirmPassword.focus();
-          return;
-        }
-        body.newPassword = fields.newPassword.value;
-      }
-      button.disabled = true;
-      error.textContent = '';
-      try {
-        const response = await fetch(form.action, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body)
-        });
-        const data = await response.json();
-        if (response.ok && !data.mfaRequired && data.user?.id && data.currentOrg?.id) {
-          location.replace('/space');
-          return;
-        }
-        if (data.error?.code === 'AITHRU_AUTH_PASSWORD_CHANGE_REQUIRED') {
-          change.disabled = change.hidden = false;
-          button.textContent = '修改密码并登录';
-          fields.newPassword.focus();
-        } else if (data.mfaRequired) {
-          error.textContent = '此账号需要多因素验证，请联系管理员。';
-        } else {
-          error.textContent = messages[data.error?.code] || '登录失败，请稍后重试或联系管理员。';
-        }
-      } catch {
-        error.textContent = '暂时无法连接登录服务，请稍后重试。';
-      } finally {
-        button.disabled = false;
-      }
-    });
-  </script>
+  <svg aria-hidden="true" hidden style="display:none">
+      <symbol id="languages" viewBox="0 0 24 24"><path d="m5 8 6 6"></path><path d="m4 14 6-6 2-3"></path><path d="M2 5h12"></path><path d="M7 2h1"></path><path d="m22 22-5-10-5 10"></path><path d="M14 18h6"></path></symbol>
+      <symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"></path></symbol>
+      <symbol id="light" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path></symbol>
+      <symbol id="dark" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path></symbol>
+      <symbol id="system" viewBox="0 0 24 24"><rect width="20" height="14" x="2" y="3" rx="2"></rect><line x1="8" x2="16" y1="21" y2="21"></line><line x1="12" x2="12" y1="17" y2="21"></line></symbol>
+      <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"></path><circle cx="12" cy="12" r="3"></circle></symbol>
+      <symbol id="eye-off" viewBox="0 0 24 24"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"></path><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"></path><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"></path><line x1="2" x2="22" y1="2" y2="22"></line></symbol>
+      <symbol id="check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"></path></symbol>
+  </svg>
+  <div class="auth-page">
+    <div class="auth-top-controls">
+      <div class="auth-top-brand" aria-label="Aithru Space">
+        <b class="auth-platform-logo">AT</b><span>Aithru Space</span>
+      </div>
+      <div class="auth-top-preferences">
+        <div class="preference">
+          <button type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="language-menu"><svg aria-hidden="true"><use href="#languages"></use></svg><span id="language-label" data-text="language">语言</span><svg aria-hidden="true"><use href="#chevron"></use></svg></button>
+          <div class="preference-menu" role="menu" aria-labelledby="language-label" id="language-menu" hidden>
+            <button type="button" role="menuitemradio" tabindex="-1" data-value="en-US"><span lang="en-US">English</span><svg aria-hidden="true" class="check"><use href="#check"></use></svg></button>
+            <button type="button" role="menuitemradio" tabindex="-1" data-value="zh-CN"><span lang="zh-CN">中文</span><svg aria-hidden="true" class="check"><use href="#check"></use></svg></button>
+            <button type="button" role="menuitemradio" tabindex="-1" data-value="ja-JP"><span lang="ja-JP">日本語</span><svg aria-hidden="true" class="check"><use href="#check"></use></svg></button>
+          </div>
+        </div>
+        <div class="preference">
+          <button type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="theme-menu"><svg aria-hidden="true"><use href="#system"></use></svg><span id="theme-label" data-text="theme">主题</span><svg aria-hidden="true"><use href="#chevron"></use></svg></button>
+          <div class="preference-menu" role="menu" aria-labelledby="theme-label" id="theme-menu" hidden>
+            <button type="button" role="menuitemradio" tabindex="-1" data-value="light"><svg aria-hidden="true"><use href="#light"></use></svg><span data-text="light">浅色</span><svg aria-hidden="true" class="check"><use href="#check"></use></svg></button>
+            <button type="button" role="menuitemradio" tabindex="-1" data-value="dark"><svg aria-hidden="true"><use href="#dark"></use></svg><span data-text="dark">深色</span><svg aria-hidden="true" class="check"><use href="#check"></use></svg></button>
+            <button type="button" role="menuitemradio" tabindex="-1" data-value="system"><svg aria-hidden="true"><use href="#system"></use></svg><span data-text="system">系统</span><svg aria-hidden="true" class="check"><use href="#check"></use></svg></button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <main class="auth-page__main">
+      <p class="auth-page__brand">Aithru Space</p>
+      <section class="login-form" aria-labelledby="login-title">
+        <header class="login-form__heading">
+          <h1 id="login-title">登录</h1>
+          <p id="description">输入账号信息以访问 Aithru Space。</p>
+        </header>
+        <form id="login" method="post" action="/space/api/auth/session/login">
+          <fieldset id="credentials" aria-labelledby="login-title">
+            <div class="field">
+              <label for="identifier" data-text="identifier">邮箱或工号</label>
+              <input id="identifier" name="identifier" autocomplete="username" maxlength="320" placeholder="请输入邮箱或工号" required>
+            </div>
+            <div class="field">
+              <label for="password" data-text="password">密码</label>
+              <div class="password-field">
+                <input id="password" name="password" type="password" autocomplete="current-password" maxlength="200" placeholder="••••••••" required>
+                <button class="reveal" type="button" aria-label="显示密码" aria-pressed="false"><svg aria-hidden="true"><use href="#eye-off"></use></svg></button>
+              </div>
+            </div>
+          </fieldset>
+          <fieldset id="change" aria-labelledby="login-title" hidden disabled>
+            <div class="field">
+              <label for="newPassword" data-text="newPassword">新密码</label>
+              <div class="password-field">
+                <input id="newPassword" name="newPassword" type="password" autocomplete="new-password" minlength="8" maxlength="200" required>
+                <button class="reveal" type="button" aria-label="显示密码" aria-pressed="false"><svg aria-hidden="true"><use href="#eye-off"></use></svg></button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="confirmPassword" data-text="confirmPassword">确认新密码</label>
+              <div class="password-field">
+                <input id="confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" minlength="8" maxlength="200" required>
+                <button class="reveal" type="button" aria-label="显示密码" aria-pressed="false"><svg aria-hidden="true"><use href="#eye-off"></use></svg></button>
+              </div>
+            </div>
+          </fieldset>
+          <p role="alert" id="error"></p>
+          <button type="submit">登录</button>
+        </form>
+        <noscript>请启用 JavaScript 以登录工作台。</noscript>
+      </section>
+    </main>
+  </div>
 </body>
 </html>

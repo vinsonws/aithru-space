@@ -50,10 +50,6 @@ class Platform(BaseHTTPRequestHandler):
         session = {"accessToken":"fixture-access","sessionId":"s1","user":{"id":"u1","displayName":"测试成员"},"currentOrg":{"id":self.server.org_id}}
         if self.path == "/api/internal/gateway/sessions" and body == {"identifier":"00127","password":"fixture-password"}:
             self.answer({**session,"refreshToken":"fixture-refresh"})
-        elif self.path == "/api/internal/gateway/authorize":
-            assert self.headers.get("X-Aithru-Session") == "a"*43
-            assert body == {"app":"reports","action":"reports.user.personal.report.read","context":{"type":"personal"},"activity":"interactive"}
-            self.answer({"userId":"u1","orgId":self.server.org_id})
         elif self.path == "/api/internal/gateway/sessions/restore" and body == {} and self.headers.get("Cookie") == "AITHRU_REFRESH=fixture-refresh":
             self.answer(session)
         elif self.path == "/api/internal/gateway/sessions/logout":
@@ -283,7 +279,7 @@ def suite():
                 local_client = browser()
                 for path in ("/", "/space", "/space/"):
                     with local_client.open(lan + path) as page:
-                        assert page.url == lan + "/space/login" and b'Aithru Gateway' in page.read()
+                        assert page.url == lan + "/space/login" and b'Aithru Space' in page.read()
                 stale = Request(lan + "/", headers={"Cookie":"AITHRU_GATEWAY=" + "x"*43})
                 with local_client.open(stale) as page:
                     assert page.url == lan + "/space/login"

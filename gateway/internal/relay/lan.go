@@ -2,7 +2,7 @@ package relay
 
 import (
 	"context"
-	_ "embed"
+	"embed"
 	"errors"
 	"fmt"
 	"net"
@@ -78,6 +78,9 @@ func (routes Routes) LANHandler(statusHost string, sites []string, ipSite string
 //go:embed login.html
 var lanLoginPage string
 
+//go:embed login-assets
+var loginAssets embed.FS
+
 func lanWorkspace(platform http.Handler, auth *gatewayAuth) http.Handler {
 	mux := http.NewServeMux()
 	entry := func(w http.ResponseWriter, r *http.Request) {
@@ -107,6 +110,7 @@ func lanWorkspace(platform http.Handler, auth *gatewayAuth) http.Handler {
 	mux.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/space/login", http.StatusFound)
 	})
+	mux.Handle("GET /space/login-assets/{file}", http.StripPrefix("/space", http.FileServerFS(loginAssets)))
 	mux.HandleFunc("GET /space/login", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

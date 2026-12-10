@@ -63,10 +63,6 @@ func NewRoutes(config []Route, platformAPI string) (Routes, error) {
 	if err != nil {
 		return nil, err
 	}
-	return buildRoutes(config, auth)
-}
-
-func buildRoutes(config []Route, auth *gatewayAuth) (Routes, error) {
 	out := make(Routes)
 	mux := http.NewServeMux()
 	for _, route := range config {
