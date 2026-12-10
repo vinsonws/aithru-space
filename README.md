@@ -23,7 +23,7 @@ cd cloud
 
 ## 使用 Docker Compose 启动 Gateway
 
-首次部署，复制 [Gateway 环境模板](gateway/deploy/compose/.env.example)。确认 [routes.yaml](gateway/routes.yaml) 的上游地址能从容器访问。Gateway 默认加入已有的 `aithru-platform` 网络。
+首次部署，复制 [Gateway 环境模板](gateway/deploy/compose/.env.example)。在环境文件中用 `GATEWAY_PLATFORM_WEB_URL` 指定容器可达的 Platform 工作台地址。Gateway 默认加入已有的 `aithru-platform` 网络。
 
 ```sh
 cp gateway/deploy/compose/.env.example gateway/deploy/compose/.env
@@ -43,11 +43,11 @@ cp gateway/deploy/compose/.env.example gateway/deploy/compose/.env
 ./gateway/scripts/run.sh dev
 ```
 
-开发组织默认是 `devorg`，用 `-org` 指定 Cloud 登录组织标识。新应用使用 Cloud 组织 UUID 和名称，旧 Platform 可通过 `-local-org` 绑定原组织 ID。Gateway 每次启动都会注册新出口并接替同组织的旧出口，使用新凭证建立 WSS 隧道。终端显示本次的 org 和 gateway；出现 `online transport=wss` 后，可在 Cloud 管理后台按该 org 查看在线出口。仅测试设备注册时可传入 `-routes ''`。联调成员登录时可指定 Platform 上游地址和本地组织 ID，见[开发模式自动注册](docs/manual/space-local-registration.md#开发模式自动注册)。
+开发组织默认是 `devorg`，用 `-org` 指定 Cloud 登录组织标识。新应用使用 Cloud 组织 UUID 和名称，旧 Platform 可通过 `-local-org` 绑定原组织 ID。Gateway 每次启动都会注册新出口并接替同组织的旧出口，使用新凭证建立 WSS 隧道。终端显示本次的 org 和 gateway；出现 `online transport=wss` 后，可在 Cloud 管理后台按该 org 查看在线出口。仅测试设备注册时可运行 `GATEWAY_PLATFORM_WEB_URL='' ./gateway/scripts/run.sh dev`。联调成员登录时可指定 Platform 上游地址和本地组织 ID，见[开发模式自动注册](docs/manual/space-local-registration.md#开发模式自动注册)。
 
 Gateway 通过受信内网调用 Platform 会话接口。Agent 和其他子应用自行校验操作权限与资源归属。Compose 默认直连 `http://aithru-platform-backend:8080`；跨主机部署可通过 `GATEWAY_PLATFORM_API_URL` 指定受信后端地址。内网门户提交到 `POST /space/api/auth/session/login`，Gateway 调用 `POST /api/internal/gateway/sessions`。恢复、刷新和退出分别调用同一内部前缀下的 `/sessions/restore`、`/sessions/refresh` 和 `/sessions/logout`。退出只请求 Platform 一次。升级时配套部署 Cloud、Gateway、Platform 和 Agent。Space 自身的成员登录仍使用 Cloud 根路径下的 `/api/auth/login`。
 
-开发 Gateway 默认读取 [gateway/routes.yaml](gateway/routes.yaml)。内网 IP 入口与 Cloud 隧道共用 Platform 的应用列表。启用的 internal / Wujie 子系统登记 endpoint 后，Gateway 自动生成 `/_apps/{appKey}/` 挂载。新增、迁址和停用在下一次成功刷新时生效。局域网用户打开 `http://Gateway的内网IP:18088/`，未登录时跳转到 Gateway 提供的 `/space/login`，会话有效或登录成功后进入 `/space`。工作台位于 `/space/apps`，分享中心位于 `/space/sharing`。内网 `/space/login` 使用原有 Platform 账号登录。Gateway 默认监听所有接口，并按原配置连接 Cloud。只运行设备注册时，监听范围默认是本机回环地址。
+开发脚本默认使用工作台 `http://192.168.1.26:8090`，可通过 `GATEWAY_PLATFORM_WEB_URL` 更改。内网 IP 入口与 Cloud 隧道共用 Platform 的应用列表。启用的 internal / Wujie 子系统登记 endpoint 后，Gateway 自动生成 `/_apps/{appKey}/` 挂载。新增、迁址和停用在下一次成功刷新时生效。局域网用户打开 `http://Gateway的内网IP:18088/`，未登录时跳转到 Gateway 提供的 `/space/login`，会话有效或登录成功后进入 `/space`。工作台位于 `/space/apps`，分享中心位于 `/space/sharing`。内网 `/space/login` 使用原有 Platform 账号登录。Gateway 默认监听所有接口，并按原配置连接 Cloud。只运行设备注册时，监听范围默认是本机回环地址。
 
 ```sh
 ./gateway/scripts/run.sh dev platform=http://192.168.1.26:8090

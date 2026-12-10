@@ -58,41 +58,25 @@ var devLogTransport func(string, *url.URL, http.RoundTripper) http.RoundTripper
 // while preserving the forwarding headers appropriate to their entry point.
 type tunnelRequest struct{}
 
-func NewRoutes(config []Route, platformAPI string) (Routes, error) {
-	auth, err := newGatewayAuth(config, platformAPI)
+func NewRoutes(upstreams map[string]string, platformAPI string) (Routes, error) {
+	auth, err := newGatewayAuth(upstreams["platform"], platformAPI)
 	if err != nil {
 		return nil, err
 	}
 	out := make(Routes)
-	mux := http.NewServeMux()
-	for _, route := range config {
-		u, _ := url.Parse(route.Upstream) // Validated by LoadRoutes.
-		s := &service{name: route.Service, in: make(chan net.Conn), done: make(chan struct{})}
+	for name, upstream := range upstreams {
+		u, _ := url.Parse(upstream) // Validated by ParseUpstreams.
+		s := &service{name: name, in: make(chan net.Conn), done: make(chan struct{})}
 		s.transport = tunnel.NewHTTPTransport(&http.Transport{
 			DialContext:         (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
 			TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 60 * time.Second,
 			IdleConnTimeout: 60 * time.Second, MaxIdleConnsPerHost: 8, DisableCompression: true,
 		})
-		prefix := ""
-		if route.StripPrefix {
-			prefix = strings.TrimSuffix(route.PathPrefix, "/")
-		}
-		proxy := upstreamProxy(route.Service, u, s.transport, false, "")
-		s.handler = proxy
-		out[route.Service] = s
-		if route.PathPrefix != "" {
-			mounted := s.handler
-			if prefix != "" {
-				p := *proxy
-				p.ModifyResponse = upstreamResponse(u, prefix, false)
-				mounted = http.StripPrefix(prefix, &p)
-			}
-			mux.Handle(route.PathPrefix, mounted)
-		}
-	}
-	for _, route := range config {
-		s := out[route.Service]
-		if route.PathPrefix == "/" {
+		s.handler = upstreamProxy(name, u, s.transport, false, "")
+		out[name] = s
+		if name == "platform" {
+			mux := http.NewServeMux()
+			mux.Handle("/", s.handler)
 			s.auth = auth
 			var portalAPI http.Handler
 			var registry *appRegistry

@@ -14,7 +14,7 @@ Development:
   Register a fresh Gateway with the local development Cloud on each start.
   SPACE_DEV_PORT and SPACE_DEV_DIR select the Cloud port and certificate directory.
   Default status URL: http://localhost:18088/
-  Routes default to gateway/routes.yaml. Use -routes <file> to override, or -routes '' for registration only.
+  Set GATEWAY_PLATFORM_WEB_URL to the Platform Web address (empty for registration only).
   Gateway home: http://<Gateway-IP>:18088/
   Gateway login: http://<Gateway-IP>:18088/space/login
   SPACE_GATEWAY_DEV_PORT overrides the port.
@@ -65,4 +65,5 @@ printf '%s [Gateway dev] Building Gateway for development...\n' "$(date '+%Y/%m/
 trap 'echo "[Gateway dev] Received Ctrl-C. Startup canceled." >&2; exit 130' INT
 trap 'echo "[Gateway dev] Received SIGTERM. Startup canceled." >&2; exit 143' TERM
 go -C "$gateway_dir" build -tags space_dev -o "$gateway_dir/.cache/space-gateway-dev" .
-exec "$gateway_dir/.cache/space-gateway-dev" -routes "$gateway_dir/routes.yaml" "$@"
+export GATEWAY_PLATFORM_WEB_URL="${GATEWAY_PLATFORM_WEB_URL-http://192.168.1.26:8090}"
+exec "$gateway_dir/.cache/space-gateway-dev" "$@"

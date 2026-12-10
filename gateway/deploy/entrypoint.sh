@@ -4,8 +4,7 @@ set -eu
 port=${GATEWAY_HTTP_PORT:-18088}
 status_host=localhost:$port
 if [ "$port" = 80 ]; then status_host=localhost; fi
-set -- -routes "${GATEWAY_ROUTES_FILE:-/etc/aithru-gateway/routes.yaml}" \
-  -listen "0.0.0.0:$port" -status-host "$status_host" -published-ip
+set -- -listen "0.0.0.0:$port" -status-host "$status_host" -published-ip
 
 if [ -n "${GATEWAY_LAN_HOST:-}" ]; then
   set -- "$@" -site "$GATEWAY_LAN_HOST:$port=platform"

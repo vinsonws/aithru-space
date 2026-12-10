@@ -49,7 +49,7 @@ func TestStreamRechecksAuthorityWithoutRenewingIdleSession(t *testing.T) {
 				fmt.Fprint(w, `{"error":{"code":"AITHRU_AUTHZ_DENIED"}}`)
 			}))
 			defer authority.Close()
-			routes, err := NewRoutes([]Route{{Service: "platform", PathPrefix: "/", Upstream: authority.URL}}, "")
+			routes, err := NewRoutes(map[string]string{"platform": authority.URL}, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -122,7 +122,7 @@ func TestPortalSessionUsesOnePrivateRequestPerOperation(t *testing.T) {
 				fmt.Fprint(w, `{"success":true,"refreshToken":"private-refresh","accessToken":"internal-only"}`)
 			}))
 			defer platform.Close()
-			routes, err := NewRoutes([]Route{{Service: "platform", PathPrefix: "/", Upstream: "http://unused.invalid"}}, platform.URL)
+			routes, err := NewRoutes(map[string]string{"platform": "http://unused.invalid"}, platform.URL)
 			if err != nil {
 				t.Fatal(err)
 			}

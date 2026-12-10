@@ -1,7 +1,8 @@
 name: aithru-gateway
 services:
   gateway:
-    image: ${GATEWAY_IMAGE:-aithru-gateway:${GATEWAY_IMAGE_TAG:-${GATEWAY_GIT_TAG:-latest}}}
+    container_name: aithru-space-gateway
+    image: ${GATEWAY_IMAGE:-aithru-space-gateway:${GATEWAY_IMAGE_TAG:-${GATEWAY_GIT_TAG:-latest}}}
     build:
       context: ../../..
       dockerfile: gateway/Dockerfile
@@ -11,6 +12,7 @@ services:
     environment:
       GATEWAY_LAN_HOST: ${GATEWAY_LAN_HOST:-}
       GATEWAY_HTTP_PORT: ${GATEWAY_HTTP_PORT:-18088}
+      GATEWAY_PLATFORM_WEB_URL: ${GATEWAY_PLATFORM_WEB_URL:-http://192.168.1.26:8090}
       GATEWAY_PLATFORM_API_URL: ${GATEWAY_PLATFORM_API_URL:-http://aithru-platform-backend:8080}
       GATEWAY_CLOUD_ORG: ${GATEWAY_CLOUD_ORG:-}
       GATEWAY_CLOUD_ID: ${GATEWAY_CLOUD_ID:-}
@@ -19,12 +21,6 @@ services:
     ports:
       - "0.0.0.0:${GATEWAY_HTTP_PORT:-18088}:${GATEWAY_HTTP_PORT:-18088}"
     volumes:
-      - type: bind
-        source: ${GATEWAY_ROUTES_FILE:-../../routes.yaml}
-        target: /etc/aithru-gateway/routes.yaml
-        read_only: true
-        bind:
-          create_host_path: false
       - ${GATEWAY_STATE_DIR:-./state}:/var/lib/aithru-gateway
     networks: [platform]
     healthcheck:

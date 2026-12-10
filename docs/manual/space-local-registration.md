@@ -40,7 +40,7 @@ Cloud 和 Gateway 可以按任意顺序启动。若更改 Cloud 的 `SPACE_DEV_P
 
 ## 验证子系统自动挂载
 
-启动脚本读取 [gateway/routes.yaml](../../gateway/routes.yaml)。开发模式使用内网端口 `18088`，Cloud 工作台通过已认证的隧道访问同一组路径。Gateway 选择匹配请求的最长路径前缀。
+Gateway 通过 `GATEWAY_PLATFORM_WEB_URL` 访问工作台。开发模式使用内网端口 `18088`，Cloud 工作台通过已认证的隧道访问同一组路径。
 
 | 浏览器路径示例 | 匹配服务 | 上游收到的路径 |
 | --- | --- | --- |
@@ -48,7 +48,7 @@ Cloud 和 Gateway 可以按任意顺序启动。若更改 Cloud 的 `SPACE_DEV_P
 | `/space/_apps/drive/files?folder=1` | Drive | `/files?folder=1` |
 | `/space/_apps/agent/chat` | Agent | `/chat` |
 
-站点配置只需指定 Platform Web 入口。子系统在自身部署环境提供 `AITHRU_APP_ENDPOINT`，由 SDK 登记。升级时先从 Gateway 网络查询 Platform 后端的 `GET /api/internal/gateway/apps`，核对所有应发布的 appKey 和地址，再从旧站点配置移除 `/_apps/` 静态条目。格式示例为 `{"apps":[{"appKey":"drive","endpoint":"http://drive-frontend:80"}]}`。
+站点配置只需指定 Platform Web 入口。子系统在自身部署环境提供 `AITHRU_APP_ENDPOINT`，由 SDK 登记。升级时先从 Gateway 网络查询 Platform 后端的 `GET /api/internal/gateway/apps`，核对所有应发布的 appKey 和地址。格式示例为 `{"apps":[{"appKey":"drive","endpoint":"http://drive-frontend:80"}]}`。
 
 Gateway 每五秒读取完整列表，并将符合条件的应用发布到相同的 LAN 和 Cloud 挂载。新请求从下一次成功刷新起使用新地址。已撤下的挂载返回 404，查询失败期间返回 503。子系统的真实地址只供私网使用。
 
@@ -56,7 +56,7 @@ Platform 的 Web 入口用于页面转发。登录、会话恢复、校验和活
 
 子系统挂载自动剥离 `/_apps/{appKey}`，保留应用内路径和查询参数。子系统前端的资源地址、API 和 WebSocket 地址也应使用各自的对外前缀。经同一个 IP 和端口发布的前端共享浏览器来源，适用于互相信任的子系统。
 
-开发和普通启动脚本均支持 `-routes /path/to/routes.yaml`。一次性调试可以用 `service=URL` 覆盖同名服务的上游，路径匹配规则仍取自文件。只测试开发注册时可运行 `./gateway/scripts/run.sh dev -routes ''`，此时默认仅在回环地址提供状态页。直接运行编译后的二进制时，用 `-routes` 指定文件，用 `-listen :18088` 开启内网入口。
+开发时可用 `platform=URL` 覆盖工作台地址。仅测试设备注册时，运行 `GATEWAY_PLATFORM_WEB_URL='' ./gateway/scripts/run.sh dev`，此时默认仅在回环地址提供状态页。直接运行二进制时，可设置 `GATEWAY_PLATFORM_WEB_URL`，用 `-listen :18088` 开启内网入口。
 
 ## 手动授权和持久身份注册
 

@@ -132,9 +132,9 @@ def suite():
             gateway_port = sock.getsockname()[1]
         identity_tmp = tmp / "gateway-temp"
         identity_tmp.mkdir()
-        runner_env = dict(env, SPACE_GATEWAY_DEV_PORT=str(gateway_port), TMPDIR=str(identity_tmp))
+        runner_env = dict(env, GATEWAY_PLATFORM_WEB_URL="", GATEWAY_PLATFORM_API_URL="", SPACE_GATEWAY_DEV_PORT=str(gateway_port), TMPDIR=str(identity_tmp))
         runner_args = ["./gateway/scripts/run.sh", "dev"]
-        first_runner = launch(runner_args + ["-routes", ""], "auto-gateway-0", runner_env)
+        first_runner = launch(runner_args, "auto-gateway-0", runner_env)
         local_client = build_opener(ProxyHandler({}), HTTPCookieProcessor(http.cookiejar.CookieJar()))
         def local_status():
             assert first_runner.poll() is None, (tmp / "auto-gateway-0.log").read_text()
@@ -217,7 +217,7 @@ def suite():
                     assert not self.headers.get("Cookie") and not self.headers.get("Authorization")
                 if self.path == "/redirect":
                     self.send_response(302)
-                    self.send_header("Location", "/file%2Fid?sign=x%2By")
+                    self.send_header("Location", "/file/id?sign=x%2By")
                     self.end_headers()
                     return
                 self.send_response(200)
@@ -231,34 +231,21 @@ def suite():
         threading.Thread(target=reports.serve_forever, daemon=True).start()
         stack.callback(reports.server_close)
         stack.callback(reports.shutdown)
-        route_file = tmp / "routes.yaml"
-        reports_url = f"http://127.0.0.1:{reports.server_port}"
-        upstream.reports_url = reports_url
-        route_file.write_text(f"""routes:
-  - service: platform
-    path_prefix: /
-    upstream: http://127.0.0.1:{upstream.server_port}
-  - service: attachments
-    path_prefix: /attachments/
-    upstream: {reports_url}
-    strip_prefix: true
-  - service: archive
-    path_prefix: /attachments/archive/
-    upstream: {reports_url}
-""")
+        upstream.reports_url = f"http://127.0.0.1:{reports.server_port}"
         runs = [
-            (["-routes", ""], "devorg", None),
-            (["-routes", ""], "devorg", None),
-            (["-routes", route_file, "-org", "new-east"], "new-east", new_org["id"]),
-            (["-routes", route_file, "-org", "east-lab", "-local-org", "local-east", platform], "east-lab", "local-east"),
-            (["-routes", route_file, "-org", "east-lab", platform], "east-lab", "local-east"),
+            ([], "devorg", None),
+            ([], "devorg", None),
+            (["-org", "new-east"], "new-east", new_org["id"]),
+            (["-org", "east-lab", "-local-org", "local-east", platform], "east-lab", "local-east"),
+            (["-org", "east-lab", platform], "east-lab", "local-east"),
         ]
         gateway_ids = set()
         credentials = set()
         for attempt, (args, org, local_org) in enumerate(runs):
             upstream.org_id = local_org
             label = f"auto-gateway-{attempt}"
-            runner = first_runner if attempt == 0 else launch(runner_args + args, label, runner_env)
+            web = f"http://127.0.0.1:{upstream.server_port}" if local_org else ""
+            runner = first_runner if attempt == 0 else launch(runner_args + args, label, dict(runner_env, GATEWAY_PLATFORM_WEB_URL=web))
             def fresh_online():
                 assert runner.poll() is None, (tmp / (label + ".log")).read_text()
                 snapshot = state()
@@ -274,7 +261,7 @@ def suite():
             assert gateway_id not in gateway_ids and key not in credentials
             gateway_ids.add(gateway_id)
             credentials.add(key)
-            if route_file in args:
+            if local_org:
                 lan = f"http://127.0.0.1:{gateway_port}"
                 # A fresh browser per customer deployment.
                 local_client = browser()
@@ -313,8 +300,8 @@ def suite():
                     assert portal_request(dev_member,"/space/_apps/reports/api/v1/reports/report_1") == b"/api/v1/reports/report_1"
                     portal_request(browser(),"/space/_apps/reports/api/v1/reports/report_1",want=401)
                 for path, expected in (
-                    ("/attachments/redirect", b"/file%2Fid?sign=x%2By"),
-                    ("/attachments/archive/2026?q=1", b"/attachments/archive/2026?q=1"),
+                    ("/_apps/reports/redirect", b"/file/id?sign=x%2By"),
+                    ("/_apps/reports/archive/2026?q=1", b"/archive/2026?q=1"),
                 ):
                     with local_client.open(lan + "/space" + path) as response:
                         assert response.read() == expected
@@ -334,7 +321,7 @@ def suite():
                           "online transport=wss", "Received Ctrl-C (SIGINT)", "Cloud tunnel closed",
                           "Removed temporary development identity files", "LAN listener closed", "Gateway exited"):
                 assert event in run_log, event
-            if route_file in args:
+            if local_org:
                 assert "Platform ready" in run_log and "Upstream response service=platform method=GET status=200" in run_log
                 assert "fixture-password" not in run_log and "fixture-refresh" not in run_log
             assert not list(identity_tmp.glob("space-gateway-dev-*"))

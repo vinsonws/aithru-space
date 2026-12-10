@@ -53,7 +53,6 @@ func run(parent context.Context) error {
 	flag.StringVar(&cloud.gatewayID, "gateway-id", "", "approved gateway identifier")
 	flag.StringVar(&cloud.stateFile, "identity-file", "", "private persistent gateway identity file")
 	flag.StringVar(&cloud.codeFile, "registration-code-file", "", "one-time registration or rotation code file")
-	routesFile := flag.String("routes", "", "path to Gateway routing YAML")
 	listen := flag.String("listen", "", "LAN HTTP(S) listen address")
 	cert := flag.String("cert", "", "LAN HTTPS certificate PEM")
 	key := flag.String("key", "", "LAN HTTPS private key PEM")
@@ -66,7 +65,8 @@ func run(parent context.Context) error {
 		return nil
 	})
 	flag.Parse()
-	config, err := relay.LoadRoutes(*routesFile, flag.Args())
+	platformWeb := os.Getenv("GATEWAY_PLATFORM_WEB_URL")
+	config, err := relay.ParseUpstreams(platformWeb, flag.Args())
 	if err != nil {
 		return err
 	}
@@ -75,14 +75,6 @@ func run(parent context.Context) error {
 		return err
 	}
 	defer services.Close()
-	if *routesFile != "" {
-		log.Printf("Loaded Gateway routes from %s", *routesFile)
-	}
-	for _, route := range config {
-		if route.PathPrefix != "" {
-			devLogf("Path route prefix=%s service=%s strip_prefix=%t", route.PathPrefix, route.Service, route.StripPrefix)
-		}
-	}
 	ctx, stop := context.WithCancel(parent)
 	defer stop()
 	var order []string
@@ -121,7 +113,7 @@ func run(parent context.Context) error {
 			*statusHost = net.JoinHostPort("localhost", listenPort)
 		}
 	}
-	if *listen != "" && *ipSite == "" && services["platform"] != nil && (devTunnel != nil || *routesFile != "") {
+	if *listen != "" && *ipSite == "" && services["platform"] != nil && (devTunnel != nil || platformWeb != "") {
 		*ipSite = "platform"
 	}
 	if len(order) == 0 && !autoEnroll && (*listen == "" || explicitTunnel || cloud.org != "") {
@@ -130,11 +122,9 @@ func run(parent context.Context) error {
 	if len(services) == 0 && (len(order) != 0 || *statusHost == "") {
 		return errors.New("supply at least one service as name=http(s)://host:port")
 	}
-	for _, route := range config {
-		if devCheckPlatform != nil && route.Service == "platform" {
-			if err := devCheckPlatform(ctx, route.Upstream); err != nil {
-				return err
-			}
+	if web := config["platform"]; devCheckPlatform != nil && web != "" {
+		if err := devCheckPlatform(ctx, web); err != nil {
+			return err
 		}
 	}
 	if *listen == "" {

@@ -1,5 +1,0 @@
-# Platform Web entry. Workspace app mounts come from the private Platform API.
-routes:
-  - service: platform
-    path_prefix: /
-    upstream: http://192.168.1.26:8090

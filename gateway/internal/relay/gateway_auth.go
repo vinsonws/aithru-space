@@ -32,23 +32,21 @@ type gatewayAuth struct {
 	client *http.Client
 }
 
-func newGatewayAuth(routes []Route, platformAPI string) (*gatewayAuth, error) {
-	for _, r := range routes {
-		if r.Service == "platform" && r.PathPrefix == "/" {
-			if platformAPI == "" {
-				platformAPI = r.Upstream
-			}
-			u, err := url.Parse(platformAPI)
-			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
-				return nil, errors.New("invalid Platform API upstream")
-			}
-			return &gatewayAuth{
-				base:   strings.TrimRight(platformAPI, "/") + "/api/internal/gateway",
-				client: &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-			}, nil
-		}
+func newGatewayAuth(platformWeb, platformAPI string) (*gatewayAuth, error) {
+	if platformWeb == "" {
+		return nil, nil
 	}
-	return nil, nil
+	if platformAPI == "" {
+		platformAPI = platformWeb
+	}
+	u, err := url.Parse(platformAPI)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
+		return nil, errors.New("invalid Platform API upstream")
+	}
+	return &gatewayAuth{
+		base:   strings.TrimRight(platformAPI, "/") + "/api/internal/gateway",
+		client: &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+	}, nil
 }
 
 var requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)

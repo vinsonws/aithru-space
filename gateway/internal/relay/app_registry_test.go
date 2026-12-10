@@ -68,7 +68,7 @@ func TestPlatformMountLifecycle(t *testing.T) {
 		}
 	}))
 	defer platform.Close()
-	routes, err := NewRoutes([]Route{{Service: "platform", PathPrefix: "/", Upstream: platform.URL}}, "")
+	routes, err := NewRoutes(map[string]string{"platform": platform.URL}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

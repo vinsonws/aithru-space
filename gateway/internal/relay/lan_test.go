@@ -25,7 +25,7 @@ func TestLANRoutes(t *testing.T) {
 		io.Copy(w, r.Body)
 	}))
 	defer upstream.Close()
-	cfg, err := LoadRoutes("", []string{"demo=" + upstream.URL + "/base"})
+	cfg, err := ParseUpstreams("", []string{"demo=" + upstream.URL + "/base"})
 	if err != nil {
 		t.Fatal(err)
 	}
