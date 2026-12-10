@@ -38,7 +38,7 @@ Cloud 和 Gateway 可以按任意顺序启动。若更改 Cloud 的 `SPACE_DEV_P
 
 普通构建会记录监听地址、设备身份就绪、隧道上线及异常断开。候选协议全部连接失败时，每轮输出一条摘要，包含最后一次错误和下次重试时间。收到停止信号和进程退出时各记录一条，退出行包含运行时长。逐次拨号、逐请求的上游日志及正常清理细节只在开发构建中输出。
 
-## 配置子系统路由
+## 验证子系统自动挂载
 
 启动脚本读取 [gateway/routes.yaml](../../gateway/routes.yaml)。开发模式使用内网端口 `18088`，Cloud 工作台通过已认证的隧道访问同一组路径。Gateway 选择匹配请求的最长路径前缀。
 
@@ -48,11 +48,13 @@ Cloud 和 Gateway 可以按任意顺序启动。若更改 Cloud 的 `SPACE_DEV_P
 | `/space/_apps/drive/files?folder=1` | Drive | `/files?folder=1` |
 | `/space/_apps/agent/chat` | Agent | `/chat` |
 
-将每项的 `upstream` 设为 Gateway 所在机器可访问的 HTTP(S) 地址。随仓库提供的 Platform 地址是 `192.168.1.26:8090`，Drive 和 Agent 地址使用容器服务名。新服务在 `routes` 中添加一项，填写唯一的 `service`、以斜杠开头和结尾的 `path_prefix`、以及 `upstream`，保存后重启 Gateway。内网 Gateway 和公网 Cloud 各自在入口剥离一次 `/space`，因此路由表中的 `/` 仍属于 `platform`。
+站点配置只需指定 Platform Web 入口。子系统在自身部署环境提供 `AITHRU_APP_ENDPOINT`，由 SDK 登记。升级时先从 Gateway 网络查询 Platform 后端的 `GET /api/internal/gateway/apps`，核对所有应发布的 appKey 和地址，再从旧站点配置移除 `/_apps/` 静态条目。格式示例为 `{"apps":[{"appKey":"drive","endpoint":"http://drive-frontend:80"}]}`。
+
+Gateway 每五秒读取完整列表，并将符合条件的应用发布到相同的 LAN 和 Cloud 挂载。新请求从下一次成功刷新起使用新地址。已撤下的挂载返回 404，查询失败期间返回 503。子系统的真实地址只供私网使用。
 
 Platform 的 Web 入口用于页面转发。登录、会话恢复和应用授权由 Gateway 调用 Platform 后端的 `/api/internal/gateway` 接口，用户仍使用自己的 Platform 账号登录。Compose 默认通过共享 Docker 网络访问 `http://aithru-platform-backend:8080`。开发模式默认使用 `platform` 路由的上游地址；如果该地址是屏蔽内部接口的 Web 入口，需要给 Gateway 设置 `GATEWAY_PLATFORM_API_URL`，指向它能通过受信内网访问的后端。
 
-`strip_prefix: true` 会在转发请求时去掉挂载前缀；默认值 `false` 保留完整路径。子系统前端的资源地址、API 和 WebSocket 地址也应使用各自的对外前缀。经同一个 IP 和端口发布的前端共享浏览器来源，适用于互相信任的子系统。
+子系统挂载自动剥离 `/_apps/{appKey}`，保留应用内路径和查询参数。子系统前端的资源地址、API 和 WebSocket 地址也应使用各自的对外前缀。经同一个 IP 和端口发布的前端共享浏览器来源，适用于互相信任的子系统。
 
 开发和普通启动脚本均支持 `-routes /path/to/routes.yaml`。一次性调试可以用 `service=URL` 覆盖同名服务的上游，路径匹配规则仍取自文件。只测试开发注册时可运行 `./gateway/scripts/run.sh dev -routes ''`，此时默认仅在回环地址提供状态页。直接运行编译后的二进制时，用 `-routes` 指定文件，用 `-listen :18088` 开启内网入口。
 

@@ -47,7 +47,7 @@ cp gateway/deploy/compose/.env.example gateway/deploy/compose/.env
 
 Gateway 通过受信内网调用 Platform 会话和授权接口。Compose 默认直连 `http://aithru-platform-backend:8080`；跨主机部署可通过 `GATEWAY_PLATFORM_API_URL` 指定受信后端地址。内网门户提交到 `POST /space/api/auth/session/login`，Gateway 调用 `POST /api/internal/gateway/sessions`。恢复、刷新和退出分别调用同一内部前缀下的 `/sessions/restore`、`/sessions/refresh` 和 `/sessions/logout`。退出只请求 Platform 一次。升级时同步部署 Cloud、Gateway 和 Platform。Space 自身的成员登录仍使用 Cloud 根路径下的 `/api/auth/login`。
 
-开发 Gateway 默认读取 [gateway/routes.yaml](gateway/routes.yaml)。内网 IP 入口与 Cloud 隧道按同一张表匹配最长路径前缀。新增子系统时，添加一项路由并重启 Gateway 即可。局域网用户打开 `http://Gateway的内网IP:18088/`，未登录时跳转到 Gateway 提供的 `/space/login`，会话有效或登录成功后进入 `/space`。工作台位于 `/space/apps`，分享中心位于 `/space/sharing`。内网 `/space/login` 使用原有 Platform 账号登录。Gateway 默认监听所有接口，并按原配置连接 Cloud。只运行设备注册时，监听范围默认是本机回环地址。
+开发 Gateway 默认读取 [gateway/routes.yaml](gateway/routes.yaml)。内网 IP 入口与 Cloud 隧道共用 Platform 的应用列表。启用的 internal / Wujie 子系统登记 endpoint 后，Gateway 自动生成 `/_apps/{appKey}/` 挂载。新增、迁址和停用在下一次成功刷新时生效。局域网用户打开 `http://Gateway的内网IP:18088/`，未登录时跳转到 Gateway 提供的 `/space/login`，会话有效或登录成功后进入 `/space`。工作台位于 `/space/apps`，分享中心位于 `/space/sharing`。内网 `/space/login` 使用原有 Platform 账号登录。Gateway 默认监听所有接口，并按原配置连接 Cloud。只运行设备注册时，监听范围默认是本机回环地址。
 
 ```sh
 ./gateway/scripts/run.sh dev platform=http://192.168.1.26:8090

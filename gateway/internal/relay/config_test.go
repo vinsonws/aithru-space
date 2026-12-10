@@ -24,6 +24,7 @@ func TestLoadRouteTable(t *testing.T) {
 	for _, input := range []string{
 		"routes: []",
 		root + "---\nroutes: []",
+		root + "  - {service: reports, path_prefix: /_apps/reports/, upstream: 'http://stale'}",
 		root + "listen: ':8080'",
 		root + "  - {service: reports, path_prefix: /, upstream: 'http://reports'}",
 		root + "  - {service: platform, path_prefix: /other/, upstream: 'http://other'}",

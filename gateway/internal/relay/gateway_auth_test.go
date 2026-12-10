@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,7 +17,19 @@ func TestGatewayThreadRead(t *testing.T) {
 	handle := strings.Repeat("a", 43)
 	decision, forwarded, verdict := 0, 0, 200
 	expectedAction := "agent.user.personal.agent.use"
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		forwarded++
+		if r.Header.Get("X-Aithru-Actor-Type") != "user" || r.Header.Get("X-Aithru-Call-Chain") != "gateway" || r.Header.Get("X-Aithru-User-Id") != "reader" || r.Header.Get("X-Aithru-Org-Id") != "company" || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" || r.Header.Get(sessionHeader) != "" {
+			t.Error("identity or credential isolation failed")
+		}
+		fmt.Fprint(w, r.URL.RequestURI())
+	}))
+	defer agent.Close()
 	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/internal/gateway/apps" {
+			fmt.Fprintf(w, `{"apps":[{"appKey":"agent","endpoint":%q}]}`, agent.URL)
+			return
+		}
 		if r.Header.Get("Authorization") != "" || r.Method != "POST" || r.URL.Path != "/api/internal/gateway/authorize" || r.Header.Get(sessionHeader) != handle {
 			t.Error("wrong authority request")
 		}
@@ -36,15 +49,7 @@ func TestGatewayThreadRead(t *testing.T) {
 		}
 	}))
 	defer platform.Close()
-	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		forwarded++
-		if r.Header.Get("X-Aithru-Actor-Type") != "user" || r.Header.Get("X-Aithru-Call-Chain") != "gateway" || r.Header.Get("X-Aithru-User-Id") != "reader" || r.Header.Get("X-Aithru-Org-Id") != "company" || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" || r.Header.Get(sessionHeader) != "" {
-			t.Error("identity or credential isolation failed")
-		}
-		fmt.Fprint(w, r.URL.RequestURI())
-	}))
-	defer agent.Close()
-	config, err := LoadRoutes("../../routes.yaml", []string{"agent=" + agent.URL, "platform=" + platform.URL})
+	config, err := LoadRoutes("../../routes.yaml", []string{"platform=" + platform.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,47 +120,71 @@ func TestGatewayThreadRead(t *testing.T) {
 }
 
 func TestStreamRechecksAuthorityWithoutRenewingIdleSession(t *testing.T) {
-	var calls atomic.Int32
-	authority := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request struct{ Activity, Action string }
-		if json.NewDecoder(r.Body).Decode(&request) != nil || request.Activity != "background" || request.Action != "agent.user.personal.agent.use" {
-			t.Error("incorrect stream decision")
-		}
-		if calls.Add(1) == 1 {
-			writeTestPermit(w, "one", "org", readWindow)
-			return
-		}
-		w.WriteHeader(403)
-		fmt.Fprint(w, `{"error":{"code":"AITHRU_AUTHZ_DENIED"}}`)
-	}))
-	defer authority.Close()
-	config, err := LoadRoutes("../../routes.yaml", []string{"platform=" + authority.URL})
-	if err != nil {
-		t.Fatal(err)
-	}
-	auth, err := newGatewayAuth(config, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var agent Route
-	for _, r := range config {
-		if r.Service == "agent" {
-			agent = r
-		}
-	}
-	req := httptest.NewRequest("GET", "/api/v1/threads/one/events/stream", nil)
-	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: strings.Repeat("a", 43)})
-	called := false
-	auth.protect(agent, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		called = true
-		select {
-		case <-r.Context().Done():
-		case <-time.After(8 * time.Second):
-			t.Error("revoked stream remained open")
-		}
-	})).ServeHTTP(httptest.NewRecorder(), req)
-	if !called || calls.Load() != 2 {
-		t.Fatalf("stream forwarded=%v decisions=%d", called, calls.Load())
+	for _, path := range []string{"/api/v1/threads/one/events/stream", "/api/v1/bot/conversation/stream"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			upstreamCanceled := make(chan struct{})
+			agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != path || r.Header.Get("X-Aithru-User-Id") != "one" {
+					t.Error("wrong upstream stream or identity")
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, "data: initial\n\n")
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+				close(upstreamCanceled)
+			}))
+			defer agent.Close()
+			var calls atomic.Int32
+			authority := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/internal/gateway/apps" {
+					fmt.Fprintf(w, `{"apps":[{"appKey":"agent","endpoint":%q}]}`, agent.URL)
+					return
+				}
+				var request struct{ Activity, Action string }
+				if r.URL.Path != "/api/internal/gateway/authorize" || json.NewDecoder(r.Body).Decode(&request) != nil || request.Activity != "background" || request.Action != "agent.user.personal.agent.use" {
+					t.Error("incorrect stream decision")
+				}
+				if calls.Add(1) == 1 {
+					writeTestPermit(w, "one", "org", readWindow)
+					return
+				}
+				w.WriteHeader(403)
+				fmt.Fprint(w, `{"error":{"code":"AITHRU_AUTHZ_DENIED"}}`)
+			}))
+			defer authority.Close()
+			routes, err := NewRoutes([]Route{{Service: "platform", PathPrefix: "/", Upstream: authority.URL}}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer routes.Close()
+			gateway := httptest.NewServer(routes["platform"].handler)
+			defer gateway.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, gateway.URL+"/_apps/agent"+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.AddCookie(&http.Cookie{Name: sessionCookie, Value: strings.Repeat("a", 43)})
+			response, err := gateway.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			data, _ := io.ReadAll(response.Body)
+			if response.StatusCode != 200 || string(data) != "data: initial\n\n" || ctx.Err() != nil {
+				t.Fatal("stream failed to open or outlived revocation")
+			}
+			select {
+			case <-upstreamCanceled:
+			case <-ctx.Done():
+				t.Fatal("upstream remained open after revocation")
+			}
+			if calls.Load() != 2 {
+				t.Fatalf("authorization calls %d", calls.Load())
+			}
+		})
 	}
 }
 
@@ -178,6 +207,10 @@ func TestPortalSessionUsesOnePrivateRequestPerOperation(t *testing.T) {
 		t.Run(tc.private, func(t *testing.T) {
 			var calls atomic.Int32
 			platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/internal/gateway/apps" {
+					fmt.Fprint(w, `{"apps":[]}`)
+					return
+				}
 				calls.Add(1)
 				if r.Header.Get("Authorization") != "" || r.Method != "POST" || r.URL.RequestURI() != "/api/internal/gateway"+tc.private {
 					t.Error("incorrect upstream session request")

@@ -76,6 +76,8 @@ class Platform(BaseHTTPRequestHandler):
             self.send_header("Content-Length",str(len(content)))
             self.end_headers()
             self.wfile.write(content)
+        elif self.path == "/api/internal/gateway/apps":
+            self.answer({"apps": [{"appKey": "reports", "endpoint": self.server.reports_url}]})
         elif self.path == "/api/internal/gateway/sessions/current":
             if self.headers.get("X-Aithru-Session") != "a"*43:
                 self.answer({"error":{"code":"AITHRU_AUTH_INVALID_TOKEN"}}, status=401)
@@ -234,20 +236,17 @@ def suite():
         stack.callback(reports.shutdown)
         route_file = tmp / "routes.yaml"
         reports_url = f"http://127.0.0.1:{reports.server_port}"
+        upstream.reports_url = reports_url
         route_file.write_text(f"""routes:
   - service: platform
     path_prefix: /
     upstream: http://127.0.0.1:{upstream.server_port}
-  - service: reports
-    path_prefix: /_apps/reports/
+  - service: attachments
+    path_prefix: /attachments/
     upstream: {reports_url}
     strip_prefix: true
-    actions:
-      - method: GET
-        path: '/api/v1/reports/{{reportId}}'
-        action: reports.user.personal.report.read
   - service: archive
-    path_prefix: /_apps/reports/archive/
+    path_prefix: /attachments/archive/
     upstream: {reports_url}
 """)
         runs = [
@@ -317,8 +316,8 @@ def suite():
                     assert portal_request(dev_member,"/space/_apps/reports/api/v1/reports/report_1") == b"/api/v1/reports/report_1"
                     portal_request(browser(),"/space/_apps/reports/api/v1/reports/report_1",want=401)
                 for path, expected in (
-                    ("/_apps/reports/redirect", b"/file%2Fid?sign=x%2By"),
-                    ("/_apps/reports/archive/2026?q=1", b"/_apps/reports/archive/2026?q=1"),
+                    ("/attachments/redirect", b"/file%2Fid?sign=x%2By"),
+                    ("/attachments/archive/2026?q=1", b"/attachments/archive/2026?q=1"),
                 ):
                     with local_client.open(lan + "/space" + path) as response:
                         assert response.read() == expected

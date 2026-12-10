@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 type readFixture struct {
@@ -28,13 +30,16 @@ func setupReads(t *testing.T, authority http.HandlerFunc) readFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, route := range config {
-		if route.Service == "agent" {
-			return readFixture{auth, route}
-		}
+	return readFixture{auth, agentTestPolicy(t)}
+}
+
+func agentTestPolicy(t *testing.T) Route {
+	t.Helper()
+	route := Route{Service: "agent"}
+	if err := yaml.Unmarshal([]byte(agentPolicy), &route.Actions); err != nil {
+		t.Fatal(err)
 	}
-	t.Fatal("missing Agent routes")
-	return readFixture{}
+	return route
 }
 
 func (f readFixture) get(path, handle string, next http.HandlerFunc) int {

@@ -107,6 +107,9 @@ func LoadRoutes(filename string, overrides []string) ([]Route, error) {
 		prefixes := make(map[string]bool)
 		for i, route := range config.Routes {
 			prefix := route.PathPrefix
+			if strings.HasPrefix(prefix, "/_apps/") || strings.HasPrefix(prefix, "/_auth/apps/") {
+				return nil, fmt.Errorf("%s: %s is managed by Platform discovery; remove the static app route", filename, prefix)
+			}
 			if !literalPrefix.MatchString(prefix) || (prefix != "/" && path.Clean(prefix)+"/" != prefix) || prefixes[prefix] {
 				return nil, fmt.Errorf("%s: invalid or duplicate path_prefix %q", filename, prefix)
 			}

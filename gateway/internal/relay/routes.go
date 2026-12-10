@@ -2,9 +2,7 @@ package relay
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -18,13 +16,14 @@ import (
 
 // http.Server consumes authenticated logical connections just like a listener.
 type service struct {
-	name      string
-	handler   http.Handler
-	auth      *gatewayAuth
-	transport *tunnel.HTTPTransport
-	in        chan net.Conn
-	done      chan struct{}
-	once      sync.Once
+	name          string
+	handler       http.Handler
+	auth          *gatewayAuth
+	transport     *tunnel.HTTPTransport
+	in            chan net.Conn
+	done          chan struct{}
+	once          sync.Once
+	stopDiscovery context.CancelFunc
 }
 
 func (s *service) Accept() (net.Conn, error) {
@@ -36,7 +35,12 @@ func (s *service) Accept() (net.Conn, error) {
 	}
 }
 func (s *service) Close() error {
-	s.once.Do(func() { close(s.done) })
+	s.once.Do(func() {
+		if s.stopDiscovery != nil {
+			s.stopDiscovery()
+		}
+		close(s.done)
+	})
 	return nil
 }
 func (s *service) Addr() net.Addr { return serviceAddr(s.name) }
@@ -59,25 +63,12 @@ func NewRoutes(config []Route, platformAPI string) (Routes, error) {
 	if err != nil {
 		return nil, err
 	}
-	return buildRoutes(config, auth), nil
+	return buildRoutes(config, auth)
 }
 
-func buildRoutes(config []Route, auth *gatewayAuth) Routes {
+func buildRoutes(config []Route, auth *gatewayAuth) (Routes, error) {
 	out := make(Routes)
 	mux := http.NewServeMux()
-	var appPaths []string
-	for _, route := range config {
-		if len(route.Actions) > 0 && route.PathPrefix == "/_apps/"+route.Service+"/" {
-			appPaths = append(appPaths, "/apps/"+route.Service)
-			if auth != nil {
-				mux.HandleFunc("GET /_auth/apps/"+route.Service+"/reads", func(w http.ResponseWriter, _ *http.Request) {
-					w.Header().Set("Content-Type", "application/json")
-					w.Header().Set("Cache-Control", "no-store")
-					json.NewEncoder(w).Encode(route.Actions)
-				})
-			}
-		}
-	}
 	for _, route := range config {
 		u, _ := url.Parse(route.Upstream) // Validated by LoadRoutes.
 		s := &service{name: route.Service, in: make(chan net.Conn), done: make(chan struct{})}
@@ -86,46 +77,13 @@ func buildRoutes(config []Route, auth *gatewayAuth) Routes {
 			TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 60 * time.Second,
 			IdleConnTimeout: 60 * time.Second, MaxIdleConnsPerHost: 8, DisableCompression: true,
 		})
-		proxy := &httputil.ReverseProxy{
-			Rewrite: func(r *httputil.ProxyRequest) {
-				r.SetURL(u)
-				scrubGatewayHeaders(r.Out)
-				if actor, ok := r.In.Context().Value(verifiedIdentityKey{}).(identity); ok && len(route.Actions) > 0 {
-					r.Out.Header.Del("Authorization")
-					r.Out.Header.Del("X-Aithru-Subject-Token")
-					r.Out.Header.Del("X-Aithru-Share-Token")
-					r.Out.Header.Del("Cookie")
-					r.Out.Header.Set("X-Aithru-Actor-Type", "user")
-					r.Out.Header.Set("X-Aithru-Call-Chain", "gateway")
-					r.Out.Header.Set("X-Aithru-User-Id", actor.UserID)
-					r.Out.Header.Set("X-Aithru-Org-Id", actor.OrgID)
-				}
-				if r.In.Context().Value(tunnelRequest{}) == nil {
-					r.Out.Host = r.In.Host
-					r.Out.Header.Del("X-Real-IP")
-					r.SetXForwarded()
-				} else if origin := r.In.Header.Get("Origin"); origin != "" && origin == "http://"+r.In.Host {
-					r.Out.Header.Set("Origin", u.Scheme+"://"+u.Host)
-				}
-			},
-			ModifyResponse: func(resp *http.Response) error {
-				resp.Header.Del(sessionHeader)
-				return redirectToMount(u, "")(resp)
-			},
-			Transport: s.transport,
-			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
-				if e, ok := errors.AsType[net.Error](err); ok && e.Timeout() {
-					http.Error(w, "upstream_timeout", 504)
-				} else {
-					http.Error(w, "upstream_unavailable", 502)
-				}
-			},
+		prefix := ""
+		if route.StripPrefix {
+			prefix = strings.TrimSuffix(route.PathPrefix, "/")
 		}
-		if devLogTransport != nil {
-			proxy.Transport = devLogTransport(route.Service, u, s.transport)
-		}
+		proxy := upstreamProxy(route.Service, u, s.transport, len(route.Actions) > 0, "")
 		wrap := func(h http.Handler) http.Handler {
-			if auth != nil && (len(route.Actions) > 0 || strings.HasPrefix(route.PathPrefix, "/_apps/")) {
+			if auth != nil && len(route.Actions) > 0 {
 				return auth.protect(route, h)
 			}
 			return h
@@ -133,10 +91,10 @@ func buildRoutes(config []Route, auth *gatewayAuth) Routes {
 		s.handler = wrap(proxy)
 		out[route.Service] = s
 		if route.PathPrefix != "" {
-			var mounted http.Handler = wrap(proxy)
-			if prefix := strings.TrimSuffix(route.PathPrefix, "/"); route.StripPrefix && prefix != "" {
+			mounted := s.handler
+			if prefix != "" {
 				p := *proxy
-				p.ModifyResponse = redirectToMount(u, prefix)
+				p.ModifyResponse = upstreamResponse(u, prefix, len(route.Actions) > 0)
 				mounted = http.StripPrefix(prefix, wrap(&p))
 			}
 			mux.Handle(route.PathPrefix, mounted)
@@ -147,8 +105,17 @@ func buildRoutes(config []Route, auth *gatewayAuth) Routes {
 		if route.PathPrefix == "/" {
 			s.auth = auth
 			var portalAPI http.Handler
+			var registry *appRegistry
 			if auth != nil {
 				portalAPI = auth.portalProxy()
+				var err error
+				registry, s.stopDiscovery, err = startAppRegistry(auth, s.transport)
+				if err != nil {
+					out.Close()
+					return nil, err
+				}
+				mux.Handle("/_apps/", registry)
+				mux.Handle("GET /_auth/apps/{app}/reads", http.HandlerFunc(registry.readPolicy))
 			}
 			s.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasPrefix(r.URL.Path, "/api/internal/gateway") || strings.HasPrefix(r.URL.Path, "/api/internal/authz/") ||
@@ -174,11 +141,14 @@ func buildRoutes(config []Route, auth *gatewayAuth) Routes {
 						gatewayError(w, r, 403, "GATEWAY_ORIGIN_DENIED")
 						return
 					}
-					if r.URL.Path == "/api/portal/apps" && len(appPaths) > 0 {
-						paths := appPaths
+					if r.URL.Path == "/api/portal/apps" {
+						var paths []string
+						if snapshot := registry.current.Load(); snapshot != nil {
+							paths = snapshot.paths
+						}
 						if r.Context().Value(tunnelRequest{}) != nil || r.Context().Value(legacyMount{}) != nil {
-							paths = make([]string, len(appPaths))
-							for i, path := range appPaths {
+							paths = append([]string(nil), paths...)
+							for i, path := range paths {
 								paths[i] = "/space" + path
 							}
 						}
@@ -198,7 +168,64 @@ func buildRoutes(config []Route, auth *gatewayAuth) Routes {
 		}
 		go server.Serve(s)
 	}
-	return out
+	return out, nil
+}
+
+func upstreamProxy(name string, u *url.URL, transport http.RoundTripper, app bool, prefix string) *httputil.ReverseProxy {
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(u)
+			scrubGatewayHeaders(r.Out)
+			if app {
+				r.Out.Header.Del("Authorization")
+				r.Out.Header.Del("Cookie")
+				for key := range r.Out.Header {
+					if strings.HasPrefix(key, "X-Aithru-") || strings.HasPrefix(key, "X-Space-") {
+						r.Out.Header.Del(key)
+					}
+				}
+				r.Out.Trailer = nil
+			}
+			if actor, ok := r.In.Context().Value(verifiedIdentityKey{}).(identity); ok && app {
+				r.Out.Header.Set("X-Aithru-Actor-Type", "user")
+				r.Out.Header.Set("X-Aithru-Call-Chain", "gateway")
+				r.Out.Header.Set("X-Aithru-User-Id", actor.UserID)
+				r.Out.Header.Set("X-Aithru-Org-Id", actor.OrgID)
+			}
+			if r.In.Context().Value(tunnelRequest{}) == nil {
+				r.Out.Host = r.In.Host
+				r.Out.Header.Del("X-Real-IP")
+				r.SetXForwarded()
+			} else if origin := r.In.Header.Get("Origin"); origin != "" && origin == "http://"+r.In.Host {
+				r.Out.Header.Set("Origin", u.Scheme+"://"+u.Host)
+			}
+		},
+		ModifyResponse: upstreamResponse(u, prefix, app),
+		Transport:      transport,
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+			if e, ok := errors.AsType[net.Error](err); ok && e.Timeout() {
+				http.Error(w, "upstream_timeout", 504)
+			} else {
+				http.Error(w, "upstream_unavailable", 502)
+			}
+		},
+	}
+	if devLogTransport != nil {
+		proxy.Transport = devLogTransport(name, u, transport)
+	}
+
+	return proxy
+}
+
+func upstreamResponse(u *url.URL, prefix string, app bool) func(*http.Response) error {
+	redirect := redirectToMount(u, prefix)
+	return func(resp *http.Response) error {
+		resp.Header.Del(sessionHeader)
+		if app {
+			resp.Header.Del("Set-Cookie")
+		}
+		return redirect(resp)
+	}
 }
 
 // Keep redirects to an upstream path on the same browser entry and mount.
