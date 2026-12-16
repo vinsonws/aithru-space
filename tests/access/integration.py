@@ -44,15 +44,21 @@ def stop(p):
 
 class Platform(BaseHTTPRequestHandler):
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         if self.path.startswith("/api/internal/gateway/"):
             assert self.headers.get("Authorization") is None
         session = {"accessToken":"fixture-access","sessionId":"s1","user":{"id":"u1","displayName":"测试成员"},"currentOrg":{"id":self.server.org_id}}
         if self.path == "/api/internal/gateway/sessions" and body == {"identifier":"00127","password":"fixture-password"}:
             self.answer({**session,"refreshToken":"fixture-refresh"})
-        elif self.path == "/api/internal/gateway/sessions/restore" and body == {} and self.headers.get("Cookie") == "AITHRU_REFRESH=fixture-refresh":
+        elif self.path == "/api/internal/gateway/sessions/restore" and body == {} and not self.headers.get("Cookie") and self.headers.get("X-Aithru-Session") == "a"*43:
             self.answer(session)
+        elif self.path == "/api/internal/gateway/sessions/activity":
+            assert self.headers.get("X-Aithru-Session") == "a"*43
+            self.send_response(204)
+            self.send_header("X-Aithru-Session-Expires-At","2099-01-02T00:00:00Z")
+            self.end_headers()
         elif self.path == "/api/internal/gateway/sessions/logout":
+            assert not body and self.headers.get("X-Aithru-Session") == "a"*43
             self.answer({"success": True})
         else:
             self.send_error(401)
@@ -96,6 +102,7 @@ class Platform(BaseHTTPRequestHandler):
         self.send_response(status)
         if self.path in ("/api/internal/gateway/sessions","/api/internal/gateway/sessions/restore"):
             self.send_header("X-Aithru-Session","a"*43)
+            self.send_header("X-Aithru-Session-Expires-At","2099-01-01T00:00:00Z")
             self.send_header("Set-Cookie","AITHRU_REFRESH=fixture-refresh; Path=/api/auth; HttpOnly")
         self.send_header("Content-Length",str(len(raw)))
         self.end_headers()
@@ -276,6 +283,8 @@ def suite():
                                        headers={"Content-Type":"application/json", "Origin":lan})
                 with local_client.open(direct_login) as response:
                     assert json.load(response)["currentOrg"] == {"id":local_org}
+                    cookies = response.headers.get_all("Set-Cookie")
+                    assert len(cookies) == 1 and cookies[0].startswith("AITHRU_GATEWAY=") and "Max-Age=" in cookies[0] and "HttpOnly" in cookies[0]
                 with local_client.open(lan + "/") as page:
                     assert page.url == lan + "/space/apps" and b"/assets/portal.js" in page.read()
                 restore = Request(lan + "/space/api/auth/session/restore", data=b"{}",
@@ -406,6 +415,14 @@ def suite():
         req(member,"/api/auth/start",{"Org":"east"},204)
         req(member,"/api/auth/login",{"Identifier":"00127","Password":"fixture-password"},204)
         enter_portal(member)
+        assert db_value("select count(*) from information_schema.columns where table_name='remote_session' and column_name='refresh_box'") == "0"
+        live_expiry = "select extract(epoch from expires_at)::bigint from remote_session where revoked_at is null and local_user_id='u1' order by expires_at desc limit 1"
+        initial_expiry = int(db_value(live_expiry))
+        with member.open(Request(origin + "/space/api/me", headers={"Origin":origin,"X-Aithru-Activity":"interactive"})) as renewal:
+            assert renewal.status == 200
+            cookies = renewal.headers.get_all("Set-Cookie")
+            assert len(cookies) == 2 and all(ck.startswith("__Host-space-") for ck in cookies)
+        assert int(db_value(live_expiry)) == initial_expiry + 86400
         me=req(member,"/api/auth/me")
         assert me["org"]=="east" and me["apps"]==[{"appName":"云盘"}]
         req(member,"/api/admin/state",want=401)

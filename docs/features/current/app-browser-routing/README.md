@@ -20,8 +20,8 @@ Gateway 清除浏览器提供的凭据和身份头，仅对已验证的 API 请�
 
 以 `POST /_apps/agent/api/v1/threads/123/runs` 为例，Gateway 将其转到 Agent 的 `/api/v1/threads/123/runs`。Agent 判断路由是否向浏览器开放，向 Platform 校验 `agent.user.personal.threads.write` 和 `agent.user.personal.runs.execute`，再确认用户可操作会话 `123`。缺少任一权限都应在创建 Run 前拒绝。应用侧还要保留个人视图与应用级视图的访问边界。
 
-Agent 在事件流期间复核业务权限和资源归属。Gateway 复核仍在进行中的业务请求，包括事件流和 WebSocket。短请求结束后取消复核定时器，长请求的会话校验窗口最多五秒，并受空闲和绝对期限限制。复核失败、身份变化或期限届满时取消上游请求。
+Agent 在事件流期间复核业务权限和资源归属。Gateway 复核仍在进行中的业务请求，包括事件流和 WebSocket。短请求结束后取消复核定时器，长请求的会话校验窗口最多五秒，并受登录到期时间限制。复核失败、身份变化或期限届满时取消上游请求。
 
-工作台在浏览器处于用户激活状态时为 SDK 请求标记交互活动。对同源且返回 2xx 的交互 API 请求，Gateway 向 Platform 私网提交 `POST /sessions/activity`。Platform 验证会话和成员状态后延长空闲期限，绝对期限仍为上限。后台会话复核只读。交互续期失败时保留应用原响应，避免客户端重试已完成的写入。
+工作台在浏览器处于用户激活状态时为 SDK 请求标记交互活动。对同源且返回 2xx 的交互 API 请求，Gateway 向 Platform 私网提交 `POST /sessions/activity`。Platform 验证会话和成员状态后延长[滚动登录期限](../rolling-login/README.md)。后台会话复核只读。交互续期失败时保留应用原响应，避免客户端重试已完成的写入。
 
 内网分享链接使用 `/space/apps/{appKey}/shared/…`。工作台直接挂载已注册的子应用。Agent 对话例如 `/space/apps/agent/shared/threads/{id}`，由 Agent 通过 `/shared/api/threads/{id}` 在线核验当前分享策略并返回只读正文。普通工作页和分享管理继续要求登录。

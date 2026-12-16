@@ -20,12 +20,14 @@ import (
 )
 
 // Only fixed Platform endpoints are called with the member's local credentials.
-func (a *activeSession) platformGet(ctx context.Context, path, handle string, out any) error {
+func (a *activeSession) platformGet(ctx context.Context, path string, session platformSession, out any) error {
 	req, err := http.NewRequestWithContext(ctx, "GET", "http://platform"+path, nil)
 	if err != nil {
 		return err
 	}
-	req.AddCookie(&http.Cookie{Name: "AITHRU_GATEWAY", Value: handle})
+	req.AddCookie(&http.Cookie{Name: "AITHRU_GATEWAY", Value: session.gatewayHandle})
+	req.Header.Set("X-Space-Member-Id", session.User.ID)
+	req.Header.Set("X-Space-Local-Org-Id", session.CurrentOrg.ID)
 	_, err = a.doPlatform(req, out)
 	return err
 }
@@ -74,13 +76,11 @@ func (a *activeSession) doPlatform(req *http.Request, out any) (string, error) {
 	}
 	var handle string
 	for _, cookie := range resp.Cookies() {
-		if cookie.Name == "AITHRU_REFRESH" {
-			if login, ok := out.(*platformSession); ok {
-				login.RefreshToken = cookie.Value
-			}
-		}
 		if cookie.Name == "AITHRU_GATEWAY" {
 			handle = cookie.Value
+			if login, ok := out.(*platformSession); ok {
+				login.expires = cookie.Expires
+			}
 		}
 	}
 	return handle, nil
@@ -129,17 +129,18 @@ type localMember struct{ ID, CurrentOrgID, SessionID, DisplayName string }
 type platformSession struct {
 	SessionID     string
 	gatewayHandle string
-	RefreshToken  string `json:"-"`
+	expires       time.Time
 	User          struct{ ID, DisplayName string }
 	CurrentOrg    struct{ ID string }
 	MFARequired   bool
 }
 
-// Only the browser has the random session secret needed to decrypt the upstream logout handle.
+// Only the browser has the random session secret needed to decrypt the Gateway reference.
 func tokenCipher(token string) (cipher.AEAD, error) {
 	if credential.Digest(token) == nil {
 		return nil, access.ErrDenied
 	}
+	// Keep the existing key derivation so active pre-upgrade references still open.
 	key := sha256.Sum256([]byte("space/platform-refresh/v1/" + token))
 	block, err := aes.NewCipher(key[:])
 	if err != nil {
@@ -148,17 +149,17 @@ func tokenCipher(token string) (cipher.AEAD, error) {
 	return cipher.NewGCM(block)
 }
 
-func sealRefresh(token, refresh string) (string, error) {
+func sealGateway(token, handle string) (string, error) {
 	a, err := tokenCipher(token)
 	if err != nil {
 		return "", err
 	}
 	nonce := make([]byte, a.NonceSize())
 	rand.Read(nonce)
-	return base64.RawURLEncoding.EncodeToString(a.Seal(nonce, nonce, []byte(refresh), nil)), nil
+	return base64.RawURLEncoding.EncodeToString(a.Seal(nonce, nonce, []byte(handle), nil)), nil
 }
 
-func openRefresh(token, box string) (string, error) {
+func openGateway(token, box string) (string, error) {
 	a, err := tokenCipher(token)
 	if err != nil {
 		return "", err
@@ -207,25 +208,20 @@ func (c *cloud) memberLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	keep := false
 	defer func() {
-		if !keep && login.RefreshToken != "" {
-			a.logout(login.RefreshToken, handle)
+		if !keep && handle != "" {
+			a.logout(handle)
 		}
 	}()
 	if login.MFARequired {
 		http.Error(w, "本地组织要求额外认证，尚未建立公网会话", 403)
 		return
 	}
-	if handle == "" || login.CurrentOrg.ID != target.Local || login.User.ID == "" || login.SessionID == "" || login.RefreshToken == "" {
+	if handle == "" || login.CurrentOrg.ID != target.Local || login.User.ID == "" || login.SessionID == "" || !login.expires.After(time.Now()) {
 		http.Error(w, "无权访问该组织", 403)
 		return
 	}
 	token, d := credential.Token()
-	box, err := sealRefresh(token, login.RefreshToken)
-	if err != nil {
-		appError(w, err)
-		return
-	}
-	gatewayBox, err := sealRefresh(token, handle)
+	gatewayBox, err := sealGateway(token, handle)
 	if err != nil {
 		appError(w, err)
 		return
@@ -242,7 +238,7 @@ func (c *cloud) memberLogin(w http.ResponseWriter, r *http.Request) {
 		err = tx.QueryRowContext(ctx, `UPDATE login_attempt l SET consumed_at=now() FROM gateway_binding b WHERE b.id=l.binding_id AND b.state='active' AND b.id=$1 AND l.browser_nonce_digest=$2 AND l.expires_at>clock_timestamp() AND l.consumed_at IS NULL RETURNING l.id`, target.Binding, nonce).Scan(&id)
 	}
 	if err == nil {
-		_, err = tx.ExecContext(ctx, "INSERT INTO remote_session(binding_id,token_digest,local_user_id,local_session_ref,refresh_box,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '8 hours')", target.Binding, d, login.User.ID, login.SessionID, box)
+		_, err = tx.ExecContext(ctx, "INSERT INTO remote_session(binding_id,token_digest,local_user_id,local_session_ref,expires_at) VALUES($1,$2,$3,$4,$5)", target.Binding, d, login.User.ID, login.SessionID, login.expires)
 	}
 	if err == nil {
 		err = tx.Commit()
@@ -253,31 +249,38 @@ func (c *cloud) memberLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	keep = true
 	setCookie(w, "attempt", "", -1)
-	setCookie(w, "member", token, 28800)
-	setCookie(w, "gateway", gatewayBox, 28800)
+	setMemberCookies(w, token, gatewayBox, login.expires)
 	w.WriteHeader(204)
 }
 
-func (a *activeSession) logout(refresh, handle string) error {
+func setMemberCookies(w http.ResponseWriter, token, box string, expires time.Time) {
+	age := int(time.Until(expires).Seconds()) + 1
+	if age <= 0 {
+		return
+	}
+	setCookie(w, "member", token, age)
+	setCookie(w, "gateway", box, age)
+}
+
+func (a *activeSession) logout(handle string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_, err := a.sessionCommand(ctx, "/api/auth/session/logout", map[string]string{"refreshToken": refresh}, handle, nil)
+	_, err := a.sessionCommand(ctx, "/api/auth/session/logout", map[string]string{}, handle, nil)
 	return err
 }
 
 func (c *cloud) memberLogout(w http.ResponseWriter, r *http.Request) {
 	t := cookie(r, "member")
-	var binding, box string
-	err := c.db.QueryRowContext(r.Context(), "UPDATE remote_session SET revoked_at=coalesce(revoked_at,now()) WHERE token_digest=$1 RETURNING binding_id,refresh_box", credential.Digest(t)).Scan(&binding, &box)
+	var binding string
+	err := c.db.QueryRowContext(r.Context(), "UPDATE remote_session SET revoked_at=coalesce(revoked_at,now()) WHERE token_digest=$1 RETURNING binding_id", credential.Digest(t)).Scan(&binding)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		appError(w, err)
 		return
 	}
 	if err == nil {
 		a := c.session(binding)
-		secret, err := openRefresh(t, box)
-		handle, _ := openRefresh(t, cookie(r, "gateway"))
-		if a == nil || err != nil || a.logout(secret, handle) != nil {
+		handle, err := openGateway(t, cookie(r, "gateway"))
+		if a == nil || err != nil || a.logout(handle) != nil {
 			http.Error(w, "Space 会话已退出，本地会话撤销失败，请重试", 503)
 			return
 		}
@@ -310,7 +313,7 @@ func (c *cloud) memberMe(w http.ResponseWriter, r *http.Request) {
 	var apps []struct {
 		AppName string `json:"appName"`
 	}
-	if err = a.platformGet(ctx, "/api/portal/apps", session.gatewayHandle, &apps); err != nil {
+	if err = a.platformGet(ctx, "/api/portal/apps", session, &apps); err != nil {
 		http.Error(w, "读取组织应用失败", 502)
 		return
 	}

@@ -176,6 +176,13 @@ func TestPlatformMountLifecycle(t *testing.T) {
 	if w.Code != 403 {
 		t.Fatal("accepted mismatched organization binding")
 	}
+	portal := httptest.NewRequest("GET", "http://gateway/api/portal/apps", nil)
+	portal.Header = r.Header.Clone()
+	deniedPortal := httptest.NewRecorder()
+	handler.ServeHTTP(deniedPortal, portal.WithContext(context.WithValue(portal.Context(), tunnelRequest{}, true)))
+	if deniedPortal.Code != 403 {
+		t.Fatal("portal accepted mismatched organization binding")
+	}
 	if activity.Load() != 2 {
 		t.Fatalf("expected two successful interactive requests, got %d", activity.Load())
 	}

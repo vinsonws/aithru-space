@@ -43,7 +43,7 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 			return err
 		}
 		switch version {
-		case 4:
+		case 5:
 			return nil
 		case 0:
 			if _, err := tx.ExecContext(ctx, schema); err != nil {
@@ -69,6 +69,13 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 		case 3:
 			_, err := tx.ExecContext(ctx, `CREATE INDEX audit_binding_recent ON audit_event(binding_id,occurred_at DESC,id DESC);
                 INSERT INTO space_schema_version VALUES(4)`)
+			if err != nil {
+				return err
+			}
+			fallthrough
+		case 4:
+			_, err := tx.ExecContext(ctx, `ALTER TABLE remote_session DROP COLUMN refresh_box;
+                INSERT INTO space_schema_version VALUES(5)`)
 			return err
 		default:
 			return fmt.Errorf("unsupported Space schema version %d", version)

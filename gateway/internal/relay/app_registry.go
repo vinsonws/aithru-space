@@ -168,23 +168,8 @@ func (a *gatewayAuth) protectApp(proxy *httputil.ReverseProxy) http.Handler {
 			r = r.WithContext(context.WithValue(ctx, verifiedIdentityKey{}, view))
 			stop := a.watchSession(r, view, cancel)
 			defer stop()
-			if r.Header.Get("X-Aithru-Activity") == "interactive" && sameOriginWrite(r) {
-				active := *proxy
-				active.ModifyResponse = func(resp *http.Response) error {
-					if err := proxy.ModifyResponse(resp); err != nil {
-						return err
-					}
-					if resp.StatusCode/100 == 2 {
-						// A failed renewal must not turn a completed write into a retry.
-						if updated, err := a.request(r, "POST", "/sessions/activity", nil); err == nil {
-							updated.Body.Close()
-						}
-					}
-					return nil
-				}
-				active.ServeHTTP(w, r)
-				return
-			}
+			a.serveBusinessAPI(w, r, proxy)
+			return
 		} else if r.Method != "GET" && r.Method != "HEAD" {
 			gatewayError(w, r, 405, "METHOD_NOT_ALLOWED")
 			return

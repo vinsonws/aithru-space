@@ -96,17 +96,12 @@ func (a *gatewayAuth) request(r *http.Request, method, path string, body io.Read
 		req.Header.Set("Content-Type", "application/json")
 	}
 	switch path {
-	case "/sessions/current", "/sessions/activity":
+	case "/sessions/current", "/sessions/activity", "/sessions/refresh", "/sessions/restore", "/sessions/logout":
 		handle := browserSession(r)
-		if handle == "" {
+		if handle == "" && path != "/sessions/logout" {
 			return nil, errNoGatewaySession
 		}
-		req.Header.Set(sessionHeader, handle)
-	case "/sessions/refresh", "/sessions/restore", "/sessions/logout":
-		if cookie, err := r.Cookie("AITHRU_REFRESH"); err == nil {
-			req.AddCookie(cookie)
-		}
-		if handle := browserSession(r); path == "/sessions/logout" && handle != "" {
+		if handle != "" {
 			req.Header.Set(sessionHeader, handle)
 		}
 	}
@@ -189,7 +184,16 @@ func (a *gatewayAuth) portalSession(w http.ResponseWriter, r *http.Request, path
 		gatewayError(w, r, 413, "INVALID_REQUEST")
 		return
 	}
+	// Credentials come exclusively from the entry cookie. Never pass browser
+	// refresh tokens or logout targets through to the private compatibility API.
+	if path != "/sessions" {
+		body = []byte("{}")
+	}
 	resp, err := a.request(r, "POST", path, bytes.NewReader(body))
+	if errors.Is(err, errNoGatewaySession) {
+		gatewayError(w, r, 401, "AITHRU_AUTH_INVALID_TOKEN")
+		return
+	}
 	if err != nil {
 		gatewayError(w, r, 503, "GATEWAY_AUTH_UNAVAILABLE")
 		return
@@ -225,16 +229,20 @@ func (a *gatewayAuth) portalSession(w http.ResponseWriter, r *http.Request, path
 		handle := resp.Header.Get(sessionHeader)
 		if path == "/sessions/logout" {
 			handle = ""
-		} else if !handlePattern.MatchString(handle) {
+		} else if !handlePattern.MatchString(handle) || (path != "/sessions" && handle != browserSession(r)) {
 			gatewayError(w, r, 503, "GATEWAY_INVALID_SESSION")
 			return
 		}
-		http.SetCookie(w, gatewayCookie(r, handle))
-	}
-	for _, cookie := range resp.Cookies() {
-		if cookie.Name == "AITHRU_REFRESH" {
-			http.SetCookie(w, cookie)
+		cookie := gatewayCookie(r, handle)
+		if handle != "" && !setSessionDeadline(cookie, resp) {
+			gatewayError(w, r, 503, "GATEWAY_INVALID_SESSION")
+			return
 		}
+		http.SetCookie(w, cookie)
+	}
+	// Remove the old path-scoped cookie after an upgrade. Never forward it.
+	if _, err := r.Cookie("AITHRU_REFRESH"); err == nil {
+		http.SetCookie(w, &http.Cookie{Name: "AITHRU_REFRESH", Path: "/api/auth", HttpOnly: true, MaxAge: -1, Secure: r.TLS != nil})
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(resp.StatusCode)
@@ -328,11 +336,11 @@ func scrubGatewayHeaders(r *http.Request) {
 	for _, key := range []string{"X-Aithru-Portal-Session", "X-Aithru-User-Id", "X-Aithru-Org-Id", "X-Aithru-Actor-Type", "X-Aithru-Actor-App", "X-Aithru-Bot-Id", "X-Aithru-Bot-Epoch", "X-Aithru-Run-Id", "X-Aithru-Tool-Call-Id", "X-Aithru-Call-Chain", sessionHeader, "X-Space-Member-Id", "X-Space-Local-Org-Id"} {
 		r.Header.Del(key)
 	}
-	if len(r.CookiesNamed(sessionCookie)) > 0 {
+	if len(r.CookiesNamed(sessionCookie)) > 0 || len(r.CookiesNamed("AITHRU_REFRESH")) > 0 {
 		cookies := r.Cookies()
 		r.Header.Del("Cookie")
 		for _, c := range cookies {
-			if c.Name != sessionCookie {
+			if c.Name != sessionCookie && c.Name != "AITHRU_REFRESH" {
 				r.AddCookie(c)
 			}
 		}
@@ -378,9 +386,11 @@ func (a *gatewayAuth) portalProxy() http.Handler {
 		scrubGatewayHeaders(p.Out)
 		p.Out.Header.Del("Authorization")
 		p.Out.Header.Del("Cookie")
+		p.Out.Header.Del("X-Aithru-Activity")
 		p.Out.Header.Set("X-Aithru-Portal-Session", browserSession(p.In))
 	}, ModifyResponse: func(resp *http.Response) error {
 		resp.Header.Del(sessionHeader)
+		resp.Header.Del("Set-Cookie")
 		resp.Header.Set("Cache-Control", "no-store")
 		return nil
 	}}
@@ -390,6 +400,52 @@ func (a *gatewayAuth) portalProxy() http.Handler {
 			gatewayError(w, r, 401, "AITHRU_AUTH_INVALID_TOKEN")
 			return
 		}
-		proxy.ServeHTTP(w, r)
+		// Portal requests must obey the same tunnel binding as mounted apps.
+		if r.Context().Value(tunnelRequest{}) != nil && a.verifiedSession(w, r, nil) == nil {
+			return
+		}
+		a.serveBusinessAPI(w, r, proxy)
 	})
+}
+
+func setSessionDeadline(cookie *http.Cookie, resp *http.Response) bool {
+	expires, err := time.Parse(time.RFC3339Nano, resp.Header.Get("X-Aithru-Session-Expires-At"))
+	if err != nil || !expires.After(time.Now()) {
+		return false
+	}
+	cookie.Expires = expires
+	cookie.MaxAge = int(time.Until(expires).Seconds()) + 1
+	return true
+}
+
+// Both portal and app traffic renew only after a successful interaction.
+// A renewal outage must not cause the caller to replay a completed write.
+func (a *gatewayAuth) serveBusinessAPI(w http.ResponseWriter, r *http.Request, proxy *httputil.ReverseProxy) {
+	if r.Header.Get("X-Aithru-Activity") != "interactive" || !sameOriginWrite(r) ||
+		r.Header.Get("Sec-Fetch-Site") == "same-site" || strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+		proxy.ServeHTTP(w, r)
+		return
+	}
+	active := *proxy
+	active.ModifyResponse = func(resp *http.Response) error {
+		if err := proxy.ModifyResponse(resp); err != nil {
+			return err
+		}
+		if resp.StatusCode/100 != 2 || strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+		defer cancel()
+		updated, err := a.request(r.WithContext(ctx), "POST", "/sessions/activity", nil)
+		if err != nil {
+			return nil
+		}
+		defer updated.Body.Close()
+		cookie := gatewayCookie(r, browserSession(r))
+		if updated.StatusCode == http.StatusNoContent && setSessionDeadline(cookie, updated) {
+			resp.Header.Add("Set-Cookie", cookie.String())
+		}
+		return nil
+	}
+	active.ServeHTTP(w, r)
 }
