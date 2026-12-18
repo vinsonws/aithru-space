@@ -228,6 +228,10 @@ def suite():
                     self.end_headers()
                     return
                 self.send_response(200)
+                if self.path.startswith("/assets/"):
+                    self.send_header("Content-Type", "text/javascript; charset=utf-8")
+                    self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+                    self.send_header("Vary", "Accept-Encoding")
                 self.end_headers()
                 self.wfile.write(self.path.encode())
 
@@ -301,6 +305,16 @@ def suite():
                 assert profile["orgId"] == cloud_org["id"] and profile["name"] == cloud_org["name"]
                 assert profile["org"] == org and profile["apps"] == [{"appName":"云盘"}]
                 enter_portal(dev_member)
+                base = "/space/_apps/reports/"
+                asset = base + "assets/Report-ABcd1234.js"
+                with dev_member.open(origin + asset) as response:
+                    assert response.headers.get_all("Cache-Control") == ["private, max-age=86400, immutable"]
+                    vary = ",".join(response.headers.get_all("Vary")).lower()
+                    assert "cookie" in vary and "accept-encoding" in vary
+                portal_request(browser(), asset, want=401)
+                for path in (base, base + "widgets.assets.json", base + "assets/report.js", asset + "?v=1"):
+                    with dev_member.open(origin + path) as response:
+                        assert response.headers.get_all("Cache-Control") == ["private, no-store"]
                 with local_client.open(lan + "/space/sharing") as page:
                     sharing = page.read()
                     assert b"/assets/portal.js" in sharing

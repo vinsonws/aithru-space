@@ -16,6 +16,12 @@ LAN 和 Cloud 共用 `/_apps/{appKey}/`。入口处理站点前缀 `/space`，Ga
 
 Gateway 清除浏览器提供的凭据和身份头，仅对已验证的 API 请求注入用户及组织身份。应用上游仅在私网接受该身份。Gateway 不向应用传递浏览器会话句柄。
 
+## Cloud 浏览器缓存
+
+Cloud 默认返回 `private, no-store`。唯一例外是通过成员会话检查的 `GET /space/_apps/{appKey}/assets/{名称}-{8 位构建哈希}.{js|mjs|css}`。请求不得带查询串、Range 或 Authorization。上游必须返回 200、对应的 JavaScript 或 CSS 媒体类型和 `Cache-Control: public, max-age=31536000, immutable`。Cloud 收到 Set-Cookie 时保留禁止缓存策略。
+
+符合条件的响应使用 `private, max-age=86400, immutable`，在上游 Vary 之外追加 `Vary: Cookie`，让浏览器按登录会话区分同一站点下不同组织的构建文件。应用必须在内容变化时更换文件名，构建文件不得携带用户或组织数据。HTML、`widgets.assets.json`、目录、API、错误和重定向继续禁止缓存。
+
 ## Agent 接管的职责
 
 以 `POST /_apps/agent/api/v1/threads/123/runs` 为例，Gateway 将其转到 Agent 的 `/api/v1/threads/123/runs`。Agent 判断路由是否向浏览器开放，向 Platform 校验 `agent.user.personal.threads.write` 和 `agent.user.personal.runs.execute`，再确认用户可操作会话 `123`。缺少任一权限都应在创建 Run 前拒绝。应用侧还要保留个人视图与应用级视图的访问边界。

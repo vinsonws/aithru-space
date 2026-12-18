@@ -186,6 +186,11 @@ func (c *cloud) portal(w http.ResponseWriter, r *http.Request) {
 			strings.HasPrefix(loc.EscapedPath(), "/") && !strings.HasPrefix(loc.EscapedPath(), "//") && loc.Path != "/login" {
 			resp.Header.Set("Location", "/space"+loc.String())
 		}
+		if cacheableBuildAsset(r, resp) {
+			// One Cloud origin serves multiple organizations. Never reuse across logins.
+			w.Header().Set("Cache-Control", "private, max-age=86400, immutable")
+			w.Header().Add("Vary", "Cookie")
+		}
 		cookies := resp.Cookies()
 		resp.Header.Del("Set-Cookie")
 		for _, ck := range cookies {
