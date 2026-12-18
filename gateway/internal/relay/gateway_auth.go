@@ -378,6 +378,9 @@ func portalAPIPath(path string) bool {
 	return false
 }
 
+// Only shared entry discovery can bootstrap a LAN guest through the portal.
+var sharedEntryPath = regexp.MustCompile(`^/api/portal/apps/[a-z0-9][a-z0-9._~-]{0,99}/shared-entry$`)
+
 // Relay the opaque session handle only to the configured Platform API transport.
 func (a *gatewayAuth) portalProxy() http.Handler {
 	base, _ := url.Parse(strings.TrimSuffix(a.base, "/api/internal/gateway"))
@@ -387,7 +390,10 @@ func (a *gatewayAuth) portalProxy() http.Handler {
 		p.Out.Header.Del("Authorization")
 		p.Out.Header.Del("Cookie")
 		p.Out.Header.Del("X-Aithru-Activity")
-		p.Out.Header.Set("X-Aithru-Portal-Session", browserSession(p.In))
+		p.Out.Header.Del("X-Aithru-Subject-Token")
+		if handle := browserSession(p.In); handle != "" {
+			p.Out.Header.Set("X-Aithru-Portal-Session", handle)
+		}
 	}, ModifyResponse: func(resp *http.Response) error {
 		resp.Header.Del(sessionHeader)
 		resp.Header.Del("Set-Cookie")
@@ -396,6 +402,11 @@ func (a *gatewayAuth) portalProxy() http.Handler {
 	}}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ensureRequestID(w, r)
+		if r.Method == http.MethodGet && r.Context().Value(tunnelRequest{}) == nil &&
+			len(r.CookiesNamed(sessionCookie)) == 0 && sharedEntryPath.MatchString(r.URL.EscapedPath()) {
+			proxy.ServeHTTP(w, r)
+			return
+		}
 		if browserSession(r) == "" {
 			gatewayError(w, r, 401, "AITHRU_AUTH_INVALID_TOKEN")
 			return

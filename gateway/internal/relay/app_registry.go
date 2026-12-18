@@ -10,8 +10,8 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"reflect"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -27,8 +27,9 @@ type appRegistry struct {
 }
 
 type appBinding struct {
-	AppKey   string `json:"appKey"`
-	Endpoint string `json:"endpoint"`
+	AppKey   string         `json:"appKey"`
+	Endpoint string         `json:"endpoint"`
+	Modules  *moduleBinding `json:"modules,omitempty"`
 }
 
 type appSnapshot struct {
@@ -84,7 +85,7 @@ func (reg *appRegistry) fetch(ctx context.Context) (*appSnapshot, error) {
 	if err != nil || len(body) > maxSnapshot || json.Unmarshal(body, &list) != nil || list.Apps == nil {
 		return nil, errors.New("invalid Platform app list")
 	}
-	if previous := reg.current.Load(); previous != nil && slices.Equal(previous.bindings, list.Apps) {
+	if previous := reg.current.Load(); previous != nil && reflect.DeepEqual(previous.bindings, list.Apps) {
 		return previous, nil
 	}
 	snapshot := &appSnapshot{bindings: list.Apps, mounts: make(map[string]http.Handler, len(list.Apps))}
@@ -100,7 +101,8 @@ func (reg *appRegistry) fetch(ctx context.Context) (*appSnapshot, error) {
 		}
 		prefix := "/_apps/" + key
 		proxy := upstreamProxy(key, u, reg.transport, true, prefix)
-		snapshot.mounts[key] = http.StripPrefix(prefix, reg.auth.protectApp(proxy))
+		assets := &moduleAssets{app: app, transport: reg.transport}
+		snapshot.mounts[key] = http.StripPrefix(prefix, reg.auth.protectApp(proxy, assets))
 		snapshot.paths = append(snapshot.paths, "/apps/"+key)
 	}
 	sort.Strings(snapshot.paths)
@@ -129,7 +131,7 @@ func (reg *appRegistry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	handler.ServeHTTP(w, r)
 }
 
-func (a *gatewayAuth) protectApp(proxy *httputil.ReverseProxy) http.Handler {
+func (a *gatewayAuth) protectApp(proxy *httputil.ReverseProxy, assets *moduleAssets) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 		escaped := strings.ToLower(r.URL.EscapedPath())
@@ -142,6 +144,10 @@ func (a *gatewayAuth) protectApp(proxy *httputil.ReverseProxy) http.Handler {
 				http.NotFound(w, r)
 				return
 			}
+		}
+		if path == "/modules" || strings.HasPrefix(path, "/modules/") {
+			assets.serve(a, w, r)
+			return
 		}
 		sharedAPI := path == "/shared/api" || strings.HasPrefix(path, "/shared/api/")
 		if sharedAPI || path == "/api" || strings.HasPrefix(path, "/api/") {
