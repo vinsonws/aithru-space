@@ -278,7 +278,7 @@ func privateAppEndpoint(path string) bool {
 	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	switch parts[len(parts)-1] {
-	case "connection", "execution-context", "execution-sharing", "bot-binding", "binding":
+	case "connection", "execution-context", "execution-sharing", "member-check":
 		return true
 	}
 	return false

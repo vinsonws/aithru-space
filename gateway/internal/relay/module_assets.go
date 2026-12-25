@@ -33,7 +33,7 @@ type moduleAssets struct {
 	files     map[string]moduleFile
 }
 
-var modulePath = regexp.MustCompile(`^/modules/([a-f0-9]{64})/(app|shared|widgets/[a-zA-Z0-9_-]{1,80})/(style\.css|(index|view|chunk-[a-zA-Z0-9_-]+)\.mjs)$`)
+var modulePath = regexp.MustCompile(`^/modules/([a-f0-9]{64})/(app|shared|companion|widgets/[a-zA-Z0-9_-]{1,80})/(style\.css|(index|view|chunk-[a-zA-Z0-9_-]+)\.mjs)$`)
 
 func (m *moduleAssets) serve(a *gatewayAuth, w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -44,7 +44,7 @@ func (m *moduleAssets) serve(a *gatewayAuth, w http.ResponseWriter, r *http.Requ
 	}
 	match := modulePath.FindStringSubmatch(r.URL.EscapedPath())
 	modules := m.app.Modules
-	if match == nil || modules == nil || match[1] != modules.Release || !slices.Contains(modules.Entries, match[2]) {
+	if match == nil || (match[2] == "companion" && m.app.AppKey != "agent") || modules == nil || match[1] != modules.Release || !slices.Contains(modules.Entries, match[2]) {
 		gatewayError(w, r, 404, "GATEWAY_MODULE_NOT_FOUND")
 		return
 	}

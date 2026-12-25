@@ -15,7 +15,7 @@ import (
 func TestModuleAssets(t *testing.T) {
 	const js = "export default 1"
 	digest := func(data string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(data))) }
-	entries := []string{"app", "shared", "widgets/note"}
+	entries := []string{"app", "companion", "shared", "widgets/note"}
 	files := map[string]moduleFile{}
 	for _, entry := range entries {
 		files[entry+"/index.mjs"] = moduleFile{int64(len(js)), digest(js)}
@@ -125,6 +125,7 @@ func TestModuleAssets(t *testing.T) {
 		}
 	}
 	check("app/index.mjs", "", 401)
+	check("companion/index.mjs", "", 401)
 	check("widgets/note/index.mjs", "", 401)
 	check("shared/index.mjs", "bad", 401)
 	check("shared/index.mjs", "tunnel", 401)
@@ -142,6 +143,7 @@ func TestModuleAssets(t *testing.T) {
 	check("shared/chunk-Ab_C.mjs", "", 200)
 	check("shared/style.css", "", 200)
 	check("app/index.mjs", "member", 200)
+	check("companion/index.mjs", "member", 200)
 	check("widgets/note/index.mjs", "member", 200)
 	check("shared/view.mjs", "", 404)
 	for _, invalid := range []string{"changed", "redirect", "html"} {
