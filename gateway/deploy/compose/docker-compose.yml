@@ -22,7 +22,7 @@ services:
       - "0.0.0.0:${GATEWAY_HTTP_PORT:-18088}:${GATEWAY_HTTP_PORT:-18088}"
     volumes:
       - ${GATEWAY_STATE_DIR:-./state}:/var/lib/aithru-gateway
-    networks: [platform]
+    networks: [platform, aithru]
     healthcheck:
       test:
         - CMD-SHELL
@@ -36,3 +36,6 @@ networks:
   platform:
     external: true
     name: ${GATEWAY_PLATFORM_NETWORK:-aithru-platform}
+  aithru:
+    external: true
+    name: ${GATEWAY_INFRA_NETWORK:-aithru_aithru}
