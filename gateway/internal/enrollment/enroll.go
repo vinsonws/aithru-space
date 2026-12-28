@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/vinsonws/aithru-space/shared/tunnel"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -72,8 +74,12 @@ func renameIdentity(from, to string) error {
 	return dir.Sync()
 }
 
-func Enroll(ctx context.Context, cfg *tls.Config, base, org, gateway, path, codeFile string) (Identity, error) {
+func Enroll(ctx context.Context, cfg *tls.Config, base, org, gateway, path, codeFile string, cancelID ...string) (Identity, error) {
 	var empty Identity
+	if !tunnel.ValidID.MatchString(org) || strings.ToLower(org) != org || !tunnel.ValidID.MatchString(gateway) {
+		return empty, errors.New("invalid organization or gateway identifier")
+	}
+	cancel := len(cancelID) > 0 && cancelID[0] != ""
 	u, err := url.Parse(base)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.Trim(u.Path, "/") != "" {
 		return empty, errors.New("registration cloud must be an HTTPS origin")
@@ -121,10 +127,25 @@ func Enroll(ctx context.Context, cfg *tls.Config, base, org, gateway, path, code
 	if next.ID != "" && !matches(next) {
 		return empty, errors.New("pending identity belongs to a different installation")
 	}
+	if cancel && (current.ID == "" || next.ID == "" || next.ID != cancelID[0]) {
+		return empty, errors.New("rotation candidate mismatch")
+	}
+	if next.ID != "" && code != "" && next.GrantDigest != fingerprint {
+		if current.ID != "" {
+			return empty, errors.New("resolve the pending rotation before replacing its code")
+		}
+		// A first enrollment has no previous identity to protect. Keep the SAME
+		// key and credential ID across grant changes, including a lost ACK.
+		// Cloud still verifies the grant and serializes activation.
+		next.GrantDigest = fingerprint
+		if err := writeIdentity(pendingFile, next); err != nil {
+			return empty, err
+		}
+	}
 	if next.ID == "" && current.ID != "" && (code == "" || fingerprint == current.GrantDigest) {
 		return current, nil
 	}
-	if next.ID == "" || (code != "" && next.GrantDigest != fingerprint) {
+	if next.ID == "" {
 		if code == "" {
 			return empty, errors.New("first registration needs -registration-code-file")
 		}
@@ -143,6 +164,7 @@ func Enroll(ctx context.Context, cfg *tls.Config, base, org, gateway, path, code
 	transport.TLSClientConfig = cfg.Clone()
 	client := http.Client{Timeout: 10 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer client.CloseIdleConnections()
+	var checked struct{ State string }
 	post := func(endpoint string, payload any) (int, error) {
 		body, err := json.Marshal(payload)
 		if err != nil {
@@ -158,7 +180,31 @@ func Enroll(ctx context.Context, cfg *tls.Config, base, org, gateway, path, code
 			return 0, err
 		}
 		defer resp.Body.Close()
-		return resp.StatusCode, nil
+		if endpoint == "/api/gateway/rotation" && resp.StatusCode == 200 {
+			err = json.NewDecoder(io.LimitReader(resp.Body, 2048)).Decode(&checked)
+		}
+		return resp.StatusCode, err
+	}
+	if cancel {
+		status, err := post("/api/gateway/rotation", credential.RotationCheck{Org: org, Gateway: gateway, ID: current.ID, Secret: current.Secret, CandidateID: next.ID, CandidateSecret: next.Secret, GrantDigest: next.GrantDigest, Cancel: true})
+		if err != nil || status != 200 {
+			return empty, errors.New("rotation unresolved; keeping both identities")
+		}
+		if checked.State == "registered" {
+			return next, renameIdentity(pendingFile, path)
+		}
+		if checked.State != "cancelled" {
+			return empty, errors.New("rotation not cancelled")
+		}
+		if code != "" {
+			if err := renameIdentity(codeFile, codeFile+".cancelled-"+next.ID); err != nil {
+				return empty, err
+			}
+		}
+		if err := os.Remove(pendingFile); err != nil {
+			return empty, err
+		}
+		return current, nil
 	}
 	// Retry with the same persisted candidate, including after a lost registration response.
 	for delay := time.Second; ; delay = min(30*time.Second, 2*delay) {

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/lib/pq"
@@ -19,8 +20,13 @@ import (
 //go:embed schema.sql
 var schema string
 
+//go:embed demo.sql
+var demoSchema string
+
 type Store struct{ *sql.DB }
 
+var validLocalOrg = regexp.MustCompile(`^[A-Za-z0-9_:-]{1,128}$`)
+var ErrPaused = errors.New("organization paused")
 var ErrDenied = errors.New("authorization invalid or expired")
 var ErrConflict = errors.New("registration state changed")
 
@@ -43,39 +49,15 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 			return err
 		}
 		switch version {
-		case 5:
+		case 8:
 			return nil
 		case 0:
 			if _, err := tx.ExecContext(ctx, schema); err != nil {
 				return err
 			}
 			fallthrough
-		case 1:
-			_, err := tx.ExecContext(ctx, `ALTER TABLE remote_session ADD COLUMN portal_ticket bytea UNIQUE, ADD COLUMN portal_box text, ADD COLUMN portal_until timestamptz; INSERT INTO space_schema_version VALUES(2)`)
-			if err != nil {
-				return err
-			}
-			fallthrough
-		case 2:
-			_, err := tx.ExecContext(ctx, `CREATE TABLE portal_app_token (
-				token_digest bytea PRIMARY KEY, session_id uuid NOT NULL REFERENCES remote_session(id) ON DELETE CASCADE,
-				app_key text NOT NULL, expires_at timestamptz NOT NULL
-			); CREATE INDEX portal_app_token_expiry ON portal_app_token(expires_at);
-			INSERT INTO space_schema_version VALUES(3)`)
-			if err != nil {
-				return err
-			}
-			fallthrough
-		case 3:
-			_, err := tx.ExecContext(ctx, `CREATE INDEX audit_binding_recent ON audit_event(binding_id,occurred_at DESC,id DESC);
-                INSERT INTO space_schema_version VALUES(4)`)
-			if err != nil {
-				return err
-			}
-			fallthrough
-		case 4:
-			_, err := tx.ExecContext(ctx, `ALTER TABLE remote_session DROP COLUMN refresh_box;
-                INSERT INTO space_schema_version VALUES(5)`)
+		case 7:
+			_, err := tx.ExecContext(ctx, demoSchema)
 			return err
 		default:
 			return fmt.Errorf("unsupported Space schema version %d", version)
@@ -138,7 +120,7 @@ type Grant struct{ Org, Gateway, LocalOrg, Purpose, ReplacesID string }
 
 func (s *Store) Issue(ctx context.Context, admin string, g Grant) (string, error) {
 	g.Org = strings.ToLower(strings.TrimSpace(g.Org))
-	if !tunnel.ValidID.MatchString(g.Org) || !tunnel.ValidID.MatchString(g.Gateway) || len(g.LocalOrg) > 200 || (g.Purpose != "activate" && g.Purpose != "rotate") {
+	if !tunnel.ValidID.MatchString(g.Org) || !tunnel.ValidID.MatchString(g.Gateway) || (g.LocalOrg != "" && !validLocalOrg.MatchString(g.LocalOrg)) || (g.Purpose != "activate" && g.Purpose != "rotate") {
 		return "", ErrConflict
 	}
 	code, hash := credential.Token()
@@ -158,6 +140,9 @@ func (s *Store) Issue(ctx context.Context, admin string, g Grant) (string, error
 			}
 			if g.LocalOrg == "" {
 				g.LocalOrg = previousLocal
+			}
+			if !validLocalOrg.MatchString(g.LocalOrg) {
+				return ErrConflict
 			}
 			// A new approval supersedes any unredeemed replacement for this organization.
 			if _, err := tx.ExecContext(ctx, "UPDATE gateway_binding SET state='retired',retired_at=now() WHERE org_id=$1 AND state='pending'", org); err != nil {
@@ -187,7 +172,7 @@ func (s *Store) Issue(ctx context.Context, admin string, g Grant) (string, error
 func (s *Store) Redeem(ctx context.Context, e credential.Enrollment) error {
 	hash := credential.Digest(e.Code)
 	secret, err := hex.DecodeString(e.SecretDigest)
-	if hash == nil || err != nil || len(secret) != 32 {
+	if !tunnel.ValidID.MatchString(e.Org) || !tunnel.ValidID.MatchString(e.Gateway) || hash == nil || err != nil || len(secret) != 32 {
 		return ErrDenied
 	}
 	return s.transaction(ctx, func(tx *sql.Tx) error {
@@ -197,7 +182,7 @@ func (s *Store) Redeem(ctx context.Context, e credential.Enrollment) error {
 			return err
 		}
 		err := tx.QueryRowContext(ctx, `SELECT b.id,g.purpose,b.state,b.replaces_id FROM registration_grant g JOIN gateway_binding b ON b.id=g.binding_id
- WHERE b.org_id=$1 AND b.gateway_identifier=$2 AND g.code_digest=$3 AND g.used_at IS NULL AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp() FOR UPDATE`, org, e.Gateway, hash).Scan(&binding, &purpose, &state, &replaces)
+ WHERE b.local_org_id ~ '^[A-Za-z0-9_:-]{1,128}$' AND b.org_id=$1 AND b.gateway_identifier=$2 AND g.code_digest=$3 AND g.used_at IS NULL AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp() FOR UPDATE`, org, e.Gateway, hash).Scan(&binding, &purpose, &state, &replaces)
 		if err != nil {
 			return err
 		}
@@ -211,6 +196,16 @@ func (s *Store) Redeem(ctx context.Context, e credential.Enrollment) error {
 			}
 			if _, err := tx.ExecContext(ctx, "UPDATE gateway_binding SET state='retired',retired_at=now() WHERE id=$1", replaces); err != nil {
 				return err
+			}
+			for _, statement := range []string{
+				"UPDATE remote_session SET revoked_at=now() WHERE binding_id=$1 AND revoked_at IS NULL",
+				"UPDATE browser_grant SET revoked_at=now() WHERE binding_id=$1 AND revoked_at IS NULL",
+				"UPDATE login_attempt SET consumed_at=now() WHERE binding_id=$1 AND consumed_at IS NULL",
+				"UPDATE invitation SET enabled=false,digest=null WHERE binding_id=$1",
+			} {
+				if _, err := tx.ExecContext(ctx, statement, replaces); err != nil {
+					return err
+				}
 			}
 			if _, err := tx.ExecContext(ctx, "UPDATE gateway_binding SET state='active',activated_at=now() WHERE id=$1", binding); err != nil {
 				return err
@@ -239,7 +234,8 @@ const liveCredential = ` FROM gateway_credential k JOIN gateway_binding b ON b.i
 func (s *Store) Authenticate(ctx context.Context, id, secret string) (Identity, error) {
 	var i Identity
 	var digest []byte
-	err := s.QueryRowContext(ctx, "SELECT o.org_code,b.id,k.id,k.secret_digest"+liveCredential+" AND k.id=$1", id).Scan(&i.Org, &i.Binding, &i.Credential, &digest)
+	var enabled bool
+	err := s.QueryRowContext(ctx, "SELECT o.org_code,b.id,k.id,k.secret_digest,o.enabled"+strings.Replace(liveCredential, " AND o.enabled", "", 1)+" AND k.id=$1", id).Scan(&i.Org, &i.Binding, &i.Credential, &digest, &enabled)
 	if err != nil {
 		var pg *pq.Error
 		if errors.Is(err, sql.ErrNoRows) || (errors.As(err, &pg) && pg.Code.Class() == "22") {
@@ -249,6 +245,9 @@ func (s *Store) Authenticate(ctx context.Context, id, secret string) (Identity, 
 	}
 	if !tunnel.ValidSecret(secret, digest) {
 		return Identity{}, ErrDenied
+	}
+	if !enabled {
+		return Identity{}, ErrPaused
 	}
 	return i, nil
 }
@@ -315,6 +314,13 @@ func (s *Store) Change(ctx context.Context, admin string, c Change) error {
 				return err
 			}
 			c.ID = name
+		case "revoke-authorization":
+			if err := tx.QueryRowContext(ctx, `UPDATE browser_grant g SET revoked_at=coalesce(revoked_at,now()) FROM gateway_binding b WHERE g.id=$1 AND b.id=g.binding_id AND b.org_id=$2 RETURNING g.binding_id`, c.ID, org).Scan(&binding); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE remote_session SET revoked_at=now() WHERE grant_id=$1 AND revoked_at IS NULL", c.ID); err != nil {
+				return err
+			}
 		case "revoke-session":
 			if err := tx.QueryRowContext(ctx, `UPDATE remote_session s SET revoked_at=now() FROM gateway_binding b
                 WHERE s.binding_id=b.id AND b.org_id=$1 AND s.id=$2 AND s.revoked_at IS NULL AND s.expires_at>now() RETURNING s.binding_id`, org, c.ID).Scan(&binding); err != nil {
@@ -325,6 +331,9 @@ func (s *Store) Change(ctx context.Context, admin string, c Change) error {
 				return err
 			}
 			if c.Action == "disable" {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO invitation(binding_id,version) SELECT id,1 FROM gateway_binding WHERE org_id=$1 ON CONFLICT(binding_id) DO UPDATE SET version=invitation.version+1,enabled=false,digest=null`, org); err != nil {
+					return err
+				}
 				for _, stmt := range []string{"UPDATE remote_session SET revoked_at=now() WHERE revoked_at IS NULL", "UPDATE login_attempt SET consumed_at=now() WHERE consumed_at IS NULL", "UPDATE registration_grant SET revoked_at=now() WHERE revoked_at IS NULL AND used_at IS NULL"} {
 					if _, err := tx.ExecContext(ctx, stmt+" AND binding_id IN (SELECT id FROM gateway_binding WHERE org_id=$1)", org); err != nil {
 						return err
@@ -344,4 +353,54 @@ func (s *Store) Change(ctx context.Context, admin string, c Change) error {
 		}
 		return audit(ctx, tx, "admin", admin, c.Action, org, binding, c.ID)
 	})
+}
+
+// CheckRotation shares the organization lock with Redeem. Only an authenticated
+// live predecessor and a definitively expired or revoked grant permit fallback.
+func (s *Store) CheckRotation(ctx context.Context, r credential.RotationCheck) (string, error) {
+	state := "unknown"
+	hash, err := hex.DecodeString(r.GrantDigest)
+	if err != nil || len(hash) != 32 {
+		return state, ErrDenied
+	}
+	err = s.transaction(ctx, func(tx *sql.Tx) error {
+		var org, binding string
+		var oldDigest []byte
+		if err := tx.QueryRowContext(ctx, "SELECT o.id,b.id,k.secret_digest"+liveCredential+" AND k.id=$1 AND o.org_code=$2 AND b.gateway_identifier=$3 FOR UPDATE OF o", r.ID, r.Org, r.Gateway).Scan(&org, &binding, &oldDigest); err != nil {
+			return err
+		}
+		if !tunnel.ValidSecret(r.Secret, oldDigest) {
+			return ErrDenied
+		}
+		var digest []byte
+		err := tx.QueryRowContext(ctx, "SELECT k.secret_digest"+liveCredential+" AND k.id=$1 AND b.id=$2", r.CandidateID, binding).Scan(&digest)
+		if err == nil {
+			if !tunnel.ValidSecret(r.CandidateSecret, digest) {
+				return ErrDenied
+			}
+			state = "registered"
+			return nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		var grant string
+		if err = tx.QueryRowContext(ctx, `SELECT g.id FROM registration_grant g JOIN gateway_credential k ON k.binding_id=g.binding_id
+ WHERE k.id=$1 AND NOT k.superseded AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp())
+ AND g.binding_id=$2 AND g.code_digest=$3 AND g.purpose='rotate' AND g.used_at IS NULL
+ AND (g.expires_at<=clock_timestamp() OR g.revoked_at IS NOT NULL)
+ AND NOT EXISTS(SELECT 1 FROM gateway_credential WHERE id=$4)`, r.ID, binding, hash, r.CandidateID).Scan(&grant); err != nil {
+			return err
+		}
+		state = "unused"
+		if !r.Cancel {
+			return nil
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE registration_grant SET revoked_at=coalesce(revoked_at,now()) WHERE id=$1", grant); err != nil {
+			return err
+		}
+		state = "cancelled"
+		return audit(ctx, tx, "gateway", r.ID, "rotation.cancel", org, binding, r.CandidateID)
+	})
+	return state, err
 }

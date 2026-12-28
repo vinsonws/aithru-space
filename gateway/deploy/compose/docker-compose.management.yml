@@ -1,0 +1,11 @@
+services:
+  gateway:
+    environment:
+      GATEWAY_MANAGEMENT_HOST: aithru-space-gateway
+    networks:
+      management:
+        aliases: [aithru-space-gateway]
+networks:
+  management:
+    external: true
+    name: aithru-space-management

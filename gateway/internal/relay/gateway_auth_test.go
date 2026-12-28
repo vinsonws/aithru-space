@@ -13,9 +13,10 @@ import (
 )
 
 func TestStreamRechecksAuthorityWithoutRenewingIdleSession(t *testing.T) {
+	t.Setenv("GATEWAY_ALLOW_LOOPBACK_APPS", "true")
 	for _, path := range []string{"/api/new-events", "/api/pending"} {
 		t.Run(path, func(t *testing.T) {
-			t.Parallel()
+
 			upstreamCanceled := make(chan struct{})
 			agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != path || r.Header.Get("X-Aithru-User-Id") != "one" {
@@ -31,7 +32,7 @@ func TestStreamRechecksAuthorityWithoutRenewingIdleSession(t *testing.T) {
 			var calls atomic.Int32
 			authority := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/internal/gateway/apps" {
-					fmt.Fprintf(w, `{"apps":[{"appKey":"agent","endpoint":%q}]}`, agent.URL)
+					fmt.Fprintf(w, `{"complete":true,"count":1,"apps":[{"appKey":"agent","endpoint":%q}]}`, agent.URL)
 					return
 				}
 				if r.URL.Path != "/api/internal/gateway/sessions/current" || r.Method != "GET" || r.Header.Get(sessionHeader) != strings.Repeat("a", 43) {
@@ -99,7 +100,7 @@ func TestPortalSessionUsesOnePrivateRequestPerOperation(t *testing.T) {
 			var calls atomic.Int32
 			platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/internal/gateway/apps" {
-					fmt.Fprint(w, `{"apps":[]}`)
+					fmt.Fprint(w, `{"complete":true,"count":0,"apps":[]}`)
 					return
 				}
 				calls.Add(1)
@@ -159,7 +160,7 @@ func TestPortalRenewalRequiresSuccessfulForegroundRequest(t *testing.T) {
 	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/internal/gateway/apps":
-			fmt.Fprint(w, `{"apps":[]}`)
+			fmt.Fprint(w, `{"complete":true,"count":0,"apps":[]}`)
 		case "/api/internal/gateway/sessions/activity":
 			if r.Header.Get(sessionHeader) != handle || r.Method != "POST" {
 				t.Error("incorrect activity credential")

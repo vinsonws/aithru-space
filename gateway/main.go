@@ -27,6 +27,7 @@ import (
 
 type cloudConfig struct {
 	addr                     map[string]*string
+	cancelRotation           string
 	fixed                    string
 	id, secretFile           string
 	ca, base, org, gatewayID string
@@ -58,12 +59,14 @@ func run(parent context.Context) error {
 	key := flag.String("key", "", "LAN HTTPS private key PEM")
 	statusHost := flag.String("status-host", "", "LAN host[:port] for the Gateway status endpoint")
 	ipSite := flag.String("ip-site", "", "service to serve on the listener's own IP and port")
-	publishedIP := flag.Bool("published-ip", false, "accept IP-literal hosts on the same port behind container port publishing")
+	publishedPort := flag.Uint("published-port", 0, "browser-visible LAN port")
+	publishedIP := flag.Bool("published-ip", false, "accept IP-literal hosts behind container port publishing")
 	var sites []string
 	flag.Func("site", "LAN host[:port]=service (repeatable)", func(s string) error {
 		sites = append(sites, s)
 		return nil
 	})
+	flag.StringVar(&cloud.cancelRotation, "cancel-rotation", "", "explicitly cancel an unredeemed rotation by pending credential ID")
 	flag.Parse()
 	platformWeb := os.Getenv("GATEWAY_PLATFORM_WEB_URL")
 	config, err := relay.ParseUpstreams(platformWeb, flag.Args())
@@ -96,7 +99,7 @@ func run(parent context.Context) error {
 	if devTunnel != nil {
 		port := os.Getenv("SPACE_GATEWAY_DEV_PORT")
 		if port == "" {
-			port = "18088"
+			port = "80"
 		}
 		if *listen == "" {
 			host := "127.0.0.1"
@@ -111,6 +114,9 @@ func run(parent context.Context) error {
 				return err
 			}
 			*statusHost = net.JoinHostPort("localhost", listenPort)
+			if listenPort == "80" {
+				*statusHost = "localhost"
+			}
 		}
 	}
 	if *listen != "" && *ipSite == "" && services["platform"] != nil && (devTunnel != nil || platformWeb != "") {
@@ -133,7 +139,11 @@ func run(parent context.Context) error {
 		}
 		return connect()
 	}
-	handler, err := services.LANHandler(*statusHost, sites, *ipSite, *publishedIP)
+	if *publishedPort > 65535 {
+		return errors.New("invalid published port")
+	}
+	services.StartManagement(ctx, os.Getenv("GATEWAY_MANAGEMENT_HOST"), order)
+	handler, err := services.LANHandler(*statusHost, sites, *ipSite, *publishedIP, uint16(*publishedPort))
 	if err != nil {
 		return err
 	}
@@ -184,7 +194,9 @@ func run(parent context.Context) error {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
+			services.ConnectionState("connecting")
 			if err := connect(); err != nil && ctx.Err() == nil {
+				services.ConnectionState("rejected")
 				log.Printf("Cloud tunnel stopped. LAN listener remains active: %v", err)
 			}
 		}()
@@ -229,7 +241,7 @@ func (c cloudConfig) connect(ctx context.Context, services relay.Routes, order [
 		if c.id != "" || c.secretFile != "" || c.stateFile == "" || !tunnel.ValidID.MatchString(c.gatewayID) || !tunnel.ValidID.MatchString(c.org) {
 			return errors.New("specify cloud-url, org, gateway-id and identity-file together")
 		}
-		identity, err := enrollment.Enroll(ctx, cfg, c.base, c.org, c.gatewayID, c.stateFile, c.codeFile)
+		identity, err := enrollment.Enroll(ctx, cfg, c.base, c.org, c.gatewayID, c.stateFile, c.codeFile, c.cancelRotation)
 		if err != nil {
 			return err
 		}
@@ -264,12 +276,24 @@ func (c cloudConfig) connect(ctx context.Context, services relay.Routes, order [
 		var lastFailure error
 		for _, p := range candidates {
 			devLogf("Connecting to Cloud tunnel transport=%s addr=%s", p, *c.addr[p])
+			services.ConnectionState("connecting")
 			readyAt, err := services.Connect(ctx, p, *c.addr[p], cfg, hello)
 			if ctx.Err() != nil {
 				if !readyAt.IsZero() {
 					devLogf("Cloud tunnel closed transport=%s uptime=%s", p, time.Since(readyAt).Round(time.Millisecond))
 				}
 				return nil
+			}
+			if errors.Is(err, tunnel.ErrPaused) {
+				services.ConnectionState("paused")
+				log.Print("Organization paused. Rechecking in 30 seconds")
+				select {
+				case <-ctx.Done():
+					return nil
+				case <-time.After(30 * time.Second):
+				}
+				restartRound = true
+				break
 			}
 			if _, badCert := errors.AsType[*tls.CertificateVerificationError](err); badCert || errors.Is(err, tunnel.ErrRejected) {
 				return fmt.Errorf("gateway authentication (%s): %w", p, err)
@@ -297,6 +321,7 @@ func (c cloudConfig) connect(ctx context.Context, services relay.Routes, order [
 			continue
 		}
 		wait := delay/2 + rand.N(delay/2)
+		services.ConnectionState("offline")
 		log.Printf("Cloud unavailable. Retrying in %s. Last connection error=%v", wait.Round(time.Millisecond), lastFailure)
 		select {
 		case <-ctx.Done():

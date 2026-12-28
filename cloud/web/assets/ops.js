@@ -1,4 +1,5 @@
 import "./theme.js";
+import { errorText } from "./error.js";
 const one = (selector) => document.querySelector(selector);
 const orgPath = (code) => "/admin/orgs/" + encodeURIComponent(code);
 const eye = one(".eye");
@@ -22,7 +23,7 @@ one("#adminLoginForm").onsubmit = async (event) => {
       body: JSON.stringify(Object.fromEntries(new FormData(event.target))),
     });
     if (!response.ok)
-      throw new Error((await response.text()).trim() || "登录失败");
+      throw new Error(await errorText(response) || "登录失败");
     const org = new URLSearchParams(location.search).get("org") || "";
     location.replace(
       /^[a-z0-9][a-z0-9_-]{0,62}$/.test(org) ? orgPath(org) : "/admin/",

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"io"
+	"reflect"
 	"testing"
 )
 
@@ -16,7 +17,7 @@ func TestReadLeavesPayloadOnStream(t *testing.T) {
 	}
 	stream.WriteString("HTTP/1.1")
 	got, err := Read(&stream)
-	if err != nil || got != want || stream.String() != "HTTP/1.1" {
+	if err != nil || !reflect.DeepEqual(got, want) || stream.String() != "HTTP/1.1" {
 		t.Fatalf("message=%v err=%v remaining=%q", got, err, stream.String())
 	}
 }

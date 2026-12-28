@@ -1,4 +1,5 @@
 import "./theme.js";
+import { errorText } from "./error.js";
 import { lineChart, donutChart, hbars } from "./charts.js";
 const one = (selector) => document.querySelector(selector);
 const all = (selector) => [...document.querySelectorAll(selector)];
@@ -30,7 +31,7 @@ async function api(path, data) {
       location.replace(
         "/admin/login" + (orgCode ? "?org=" + encodeURIComponent(orgCode) : ""),
       );
-    const error = new Error((await res.text()).trim() || "请求失败");
+    const error = new Error((await errorText(res)) || "请求失败");
     error.status = res.status;
     throw error;
   }
@@ -159,19 +160,50 @@ async function change(org, action, id, label) {
 async function orgDetail(org, reopenSessions) {
   const panel = one("#binding-detail");
   panel.replaceChildren();
+  one("#new-binding")?.remove();
   if (!org) return;
   const meta = element("div", null, "detail-meta");
   for (const [label, value] of [
     ["组织 ID", org.id],
     ["登录标识", org.code],
-    ["状态", orgStatus(org)],
+    ["状态", org.enabled ? "启用" : "已停用"],
     ["公网会话", metrics.sessions],
   ]) {
-    const item = element("span", label);
-    item.append(element("b", value));
+    const item = element("span");
+    item.append(element("span", label));
+    const data = element("b", value);
+    data.title = value;
+    item.append(data);
     meta.append(item);
   }
+  const copyID = button("复制", async () => {
+    await navigator.clipboard.writeText(org.id);
+    notify("组织 ID 已复制");
+  });
+  meta.firstElementChild.append(copyID);
   panel.append(meta);
+  const traffic = element("details", null, "traffic");
+  traffic.append(element("summary", "流量统计"));
+  for (const [protocol, data] of Object.entries(state.traffic || {})) {
+    traffic.append(
+      element(
+        "p",
+        protocol.toUpperCase() +
+          " · 本次运行 " +
+          data.requests +
+          " 个请求 · 传输中 " +
+          data.active +
+          " · 上行 " +
+          data.uploadBytes +
+          " B · 下行 " +
+          data.downloadBytes +
+          " B · 范围请求 " +
+          data.rangeRequests +
+          " · 中断 " +
+          data.interrupted,
+      ),
+    );
+  }
   const tools = element("div", null, "tools");
   panel.append(tools);
   tools.append(button("修改组织名称", () => editOrganization(org)));
@@ -189,8 +221,10 @@ async function orgDetail(org, reopenSessions) {
       row.append(
         element(
           "p",
-          "成员 " +
-            session.local_user_id +
+          "浏览器授权 #" +
+            session.grant_id.slice(0, 8) +
+            " · 添加于 " +
+            new Date(session.added_at).toLocaleString() +
             " · 到期 " +
             new Date(session.expires_at).toLocaleString(),
         ),
@@ -200,8 +234,8 @@ async function orgDetail(org, reopenSessions) {
             !confirm(
               "撤销 " +
                 org.code +
-                " 中成员 " +
-                session.local_user_id +
+                " 中授权 " +
+                session.grant_id +
                 " 的这次公网登录？",
             )
           )
@@ -210,6 +244,32 @@ async function orgDetail(org, reopenSessions) {
             Org: org.code,
             Action: "revoke-session",
             ID: session.id,
+          });
+          await loadState(true);
+        }),
+      );
+      row.append(
+        button("撤销授权并退出", async () => {
+          const count = rows.filter(
+            (other) => other.grant_id === session.grant_id,
+          ).length;
+          if (
+            !confirm(
+              org.code +
+                " · " +
+                session.grant_id +
+                " · " +
+                new Date(session.added_at).toLocaleString() +
+                " 添加。撤销授权并退出 " +
+                count +
+                " 次公网登录？",
+            )
+          )
+            return;
+          await api("/api/admin/change", {
+            Org: org.code,
+            Action: "revoke-authorization",
+            ID: session.grant_id,
           });
           await loadState(true);
         }),
@@ -228,45 +288,62 @@ async function orgDetail(org, reopenSessions) {
         ),
       ),
     );
+  if (org.enabled) {
+    const create = tools.lastElementChild;
+    create.id = "new-binding";
+    one("#panel-orgs .panel-tools").append(create);
+  }
   const label = org.enabled ? "停用组织并断开连接" : "启用组织";
   tools.append(
     button(label, () =>
       change(org, org.enabled ? "disable" : "enable", "", label),
     ),
   );
-  panel.append(element("h3", "接入出口", "dt-sub"));
+  const tabs = element("nav", null, "org-tabs");
+  tabs.append(
+    button("接入出口", () =>
+      panel
+        .querySelector(".detail, .empty")
+        ?.scrollIntoView({ block: "center" }),
+    ),
+    button("用户活动", () => showPanel("users")),
+    button("接入记录", () => showPanel("records")),
+  );
+  panel.append(tabs);
   if (!org.bindings.length)
     panel.append(element("p", "该组织尚无接入入口。", "empty"));
   for (const b of org.bindings) {
     const section = element("section", null, "detail");
     panel.append(section);
     const status = bindingStatus(b);
-    section.append(
-      element("b", b.gateway + " · " + status),
-      element("p", "本地组织 " + b.local_org),
-    );
+    const header = element("header", null, "binding-head");
+    header.append(element("h3", b.gateway), badge(status));
+    section.append(header);
     const counts = metrics.bindings[b.id];
-    section.append(
-      element(
-        "p",
-        "近 24 小时 · 上线 " +
-          (counts?.connects || 0) +
-          " 次 / 断开 " +
-          (counts?.disconnects || 0) +
-          " 次",
-      ),
-    );
+    const facts = element("div", null, "detail-meta");
+    for (const [title, value] of [
+      ["最近接入", recent(b.last_online)],
+      ["近 24 小时上线", (counts?.connects || 0) + " 次"],
+      ["近 24 小时断开", (counts?.disconnects || 0) + " 次"],
+    ]) {
+      const field = element("span", title);
+      field.append(element("b", value));
+      facts.append(field);
+    }
+    const info = element("details", null, "binding-info");
+    info.append(element("summary", "本地组织 " + b.local_org));
     for (const [label, date] of [
       ["创建", b.created_at],
       ["启用", b.activated_at],
       ["退役", b.retired_at],
     ]) {
       if (date)
-        section.append(
+        info.append(
           element("p", label + " · " + new Date(date).toLocaleString()),
         );
     }
-    section.append(
+    section.append(facts, info);
+    header.append(
       button("查看入口记录", () => {
         one("#log-binding").value = b.id;
         showPanel("records");
@@ -280,12 +357,8 @@ async function orgDetail(org, reopenSessions) {
       b.last_connection_event === "gateway.disconnected"
     )
       section.append(element("p", "最近连接已中断，等待 Gateway 重连。"));
-    if (b.last_online)
-      section.append(
-        element("p", "最近接入 " + new Date(b.last_online).toLocaleString()),
-      );
     if (org.enabled && b.state === "active")
-      section.append(
+      header.append(
         button("轮换或补发凭证", () => showGrant(org, b, "rotate")),
       );
     for (const id of b.credentials) {
@@ -309,6 +382,19 @@ async function orgDetail(org, reopenSessions) {
       section.append(row);
     }
   }
+  if (state.events.length) {
+    panel.append(element("h3", "最近记录", "dt-sub"));
+    for (const event of state.events.slice(0, 4)) {
+      const row = element("div", null, "recent-event");
+      row.append(
+        element("time", recent(event.occurred_at)),
+        element("span", eventNames[event.action] || event.action),
+        element("span", event.target || event.actor),
+      );
+      panel.append(row);
+    }
+  }
+  if (traffic.children.length > 1) panel.append(traffic);
   const trend = element("div", null, "card spark-box");
   panel.append(element("h3", "近 7 天连接", "dt-sub"), trend);
   const days = metrics.days.slice(-7);
@@ -388,6 +474,44 @@ function renderOrganizations() {
     list.append(row);
   }
 }
+function recent(date) {
+  if (!date) return "—";
+  const t = new Date(date);
+  return (
+    (t.toDateString() === new Date().toDateString()
+      ? "今天"
+      : t.toLocaleDateString()) +
+    " " +
+    t.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
+  );
+}
+function badge(status) {
+  const label = element("span", status, "status");
+  label.dataset.status = status;
+  return label;
+}
+function renderAttention(orgs) {
+  const pending = one("#pending");
+  pending.replaceChildren();
+  for (const org of orgs) {
+    const status = orgStatus(org);
+    if (!org.enabled || status === "在线") continue;
+    const b =
+      org.bindings.find((b) => b.state === "active") ||
+      org.bindings.find((b) => b.state === "pending");
+    const row = element("a", null, "attention-row");
+    row.href = orgPath(org.code);
+    row.append(
+      element("span", org.name),
+      element("span", b?.gateway || "—"),
+      badge(status),
+      element("time", recent(b?.last_online)),
+      element("span", "查看详情　›"),
+    );
+    pending.append(row);
+  }
+  one("#attention").hidden = !pending.childElementCount;
+}
 function renderMetrics() {
   const orgs = state.organizations,
     days = metrics.days;
@@ -404,15 +528,22 @@ function renderMetrics() {
     c: "var(--" + color + ")",
     v: orgs.filter((o) => orgStatus(o) === label).length,
   }));
+  renderAttention(orgs);
+  one("#reload span").textContent =
+    "更新于 " +
+    new Date().toLocaleTimeString("zh-CN", {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
   const cards = [
     ["在线组织", categories[0].v + " / " + orgs.length],
-    ["有效会话用户", orgs.reduce((n, o) => n + o.users, 0)],
+    ["出口在线", Object.keys(state.online).length],
+    ["有效浏览器授权", orgs.reduce((n, o) => n + o.grants, 0)],
     ["活跃公网会话", metrics.sessions],
     [
       "24 小时连接事件",
       metrics.connects + metrics.disconnects + metrics.registrations,
     ],
-    ["出口在线", Object.keys(state.online).length],
   ];
   one("#statGrid").replaceChildren(
     ...cards.map(([label, count]) => {
@@ -458,7 +589,7 @@ function renderMetrics() {
   );
   for (const [selector, key] of [
     ["#chartSessions", "sessions"],
-    ["#chartActiveUsers", "users"],
+    ["#chartActiveUsers", "grants"],
   ]) {
     hbars(
       one(selector),
@@ -503,8 +634,8 @@ async function loadState(reopenSessions = false) {
     return;
   }
   const org = state.organizations[0];
-  document.title = org.name + " · Aithru Space";
-  one("#board-title").textContent = org.name;
+  document.title = org.name + " · Aithru Cloud";
+  one("#board-title").replaceChildren(org.name, badge(orgStatus(org)));
   const filter = one("#log-binding");
   const binding = filter.value;
   filter.replaceChildren(
@@ -620,7 +751,7 @@ async function renderUsers() {
   const rows = sessions ? result : result.events;
   if (sessions) {
     for (const [n, label] of [
-      [new Set(rows.map((r) => r.local_user_id)).size, "公网用户"],
+      [new Set(rows.map((r) => r.grant_id)).size, "关联授权"],
       [rows.length, "有效公网会话"],
     ]) {
       const card = element("div", null, "stat-card od-stack");
@@ -631,10 +762,7 @@ async function renderUsers() {
   for (const item of rows) {
     const row = element("div", null, "record");
     row.append(
-      element(
-        "b",
-        sessions ? item.local_user_id : eventNames[item.action] || item.action,
-      ),
+      element("b", sessions ? item.id : eventNames[item.action] || item.action),
       element(
         "span",
         sessions
@@ -659,15 +787,26 @@ function showPanel(name) {
   );
   all("[data-panel]").forEach((b) => {
     b.classList.toggle("active", b.dataset.panel === name);
-    b.setAttribute("aria-selected", String(b.dataset.panel === name));
+    if (b.dataset.panel === name) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
   });
+  if (!orgCode) {
+    const active = one(".admin-top nav .active");
+    document.title = active.textContent + " · Aithru Cloud";
+    history.replaceState(
+      null,
+      "",
+      name === "overview" ? "/admin/" : "/admin/#" + name,
+    );
+  }
+  window.scrollTo({ top: 0, behavior: "instant" });
   if (name === "records") run(loadEvents);
   if (name === "users") run(renderUsers);
 }
 all("[data-panel]").forEach(
   (b) =>
     (b.onclick = () => {
-      if (orgCode && b.dataset.panel !== "records")
+      if (orgCode && ["overview", "orgs"].includes(b.dataset.panel))
         location.assign("/admin/#" + b.dataset.panel);
       else showPanel(b.dataset.panel);
     }),
@@ -683,20 +822,19 @@ all("[data-users]").forEach(
 );
 one("#user-refresh").onclick = () => run(renderUsers);
 one("#user-org").onchange = () => run(renderUsers);
-all("[data-range]").forEach(
-  (b) =>
-    (b.onclick = () => {
-      range = Number(b.dataset.range);
-      all("[data-range]").forEach((x) => {
-        x.classList.toggle("active", x === b);
-        x.setAttribute("aria-selected", String(x === b));
-      });
-      run(loadState);
-    }),
-);
+one("#rangeTabs").onchange = (e) => {
+  range = Number(e.target.value);
+  run(loadState, e.target);
+};
+one("#reload").onclick = () => run(loadState, one("#reload"));
 one("#refresh").onclick = () => run(loadState, one("#refresh"));
 if (orgCode) {
   one("#back-orgs").hidden = false;
+  for (const panel of ["users", "records"]) {
+    const back = element("a", "← 返回组织详情", "btn btn-ghost btn-sm");
+    back.href = orgPath(orgCode);
+    one("#panel-" + panel).prepend(back);
+  }
   for (const id of [
     "create",
     "issue",
@@ -716,4 +854,38 @@ run(async () => {
       ? initialPanel
       : "overview",
   );
+});
+
+const requests = one("#requests");
+const leads = one("#leads");
+const earlier = one("#earlier");
+async function loadRequests(before = "") {
+  earlier.disabled = true;
+  const rows = await api("/api/admin/demos?before=" + before);
+  if (!before) leads.replaceChildren();
+  if (!rows.length && !before)
+    leads.append(element("p", "暂无演示预约。", "empty"));
+  for (const request of rows.slice(0, 50)) {
+    const item = element("article");
+    item.append(
+      element("time", recent(request.created_at)),
+      element("b", request.name),
+      element("span", request.email),
+      element("p", request.topic),
+    );
+    leads.append(item);
+  }
+  earlier.hidden = rows.length <= 50;
+  earlier.disabled = false;
+  earlier.onclick = () => run(() => loadRequests(rows[49].id), earlier);
+}
+one("#inbox").onclick = () =>
+  run(async () => {
+    one(".popup").open = false;
+    await loadRequests();
+    requests.showModal();
+  }, one("#inbox"));
+requests.onclose = () => leads.replaceChildren();
+document.addEventListener("click", (e) => {
+  if (!e.target.closest(".popup")) one(".popup").open = false;
 });

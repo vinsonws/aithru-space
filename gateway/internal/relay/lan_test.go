@@ -46,6 +46,7 @@ func TestLANRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := httptest.NewRequest("POST", "http://demo.local:8080/a%2Fb?sign=x%2By", strings.NewReader("body"))
+	req.Header.Set("Origin", "http://demo.local:8080")
 	req.Header.Set("X-Forwarded-For", "spoofed")
 	req.Header.Set("X-Real-IP", "spoofed")
 	resp := httptest.NewRecorder()
@@ -128,6 +129,73 @@ func TestMountedRedirects(t *testing.T) {
 		resp.Header.Set("Location", from)
 		if err := redirectToMount(upstream, "/reports")(resp); err != nil || resp.Header.Get("Location") != want {
 			t.Errorf("redirect %q: got %q, %v; want %q", from, resp.Header.Get("Location"), err, want)
+		}
+	}
+}
+
+func TestLANPublishedPortAndGeneration(t *testing.T) {
+	routes := Routes{"platform": {handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })}}
+	lan, err := routes.LANHandler("localhost:18088", nil, "platform", true, 80)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := net.TCPAddrFromAddrPort(netip.MustParseAddrPort("172.18.0.2:18088"))
+	for _, tt := range []struct {
+		host, generation string
+		want             int
+	}{
+		{"192.168.1.25", "", 302}, {"192.168.1.25:80", "", 302}, {"192.168.1.25:18088", "", 404},
+		{"192.168.1.25", "lan-stale", 401}, {"aithru-space-gateway", "", 404},
+	} {
+		r := httptest.NewRequest("GET", "http://"+tt.host+"/", nil)
+		r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, local))
+		r.Header.Set("X-Space-Generation", tt.generation)
+		w := httptest.NewRecorder()
+		lan.ServeHTTP(w, r)
+		if w.Code != tt.want {
+			t.Errorf("%s: got %d want %d", tt.host, w.Code, tt.want)
+		}
+	}
+}
+
+func TestLANAuthenticatedWritesAndUpgradesRequireCurrentGeneration(t *testing.T) {
+	routes := Routes{"platform": {handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("__space_generation") {
+			t.Error("generation forwarded")
+		}
+		w.WriteHeader(204)
+	})}}
+	lan, err := routes.LANHandler("", []string{"lan.local=platform"}, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle := strings.Repeat("x", 43)
+	gen := lanGeneration(handle)
+	for _, tc := range []struct {
+		method, path, header string
+		want                 int
+	}{
+		{"POST", "/space/api/admin/space", "", 409},
+		{"POST", "/space/api/admin/space", "lan-old", 409},
+		{"POST", "/space/api/admin/space", gen, 204},
+		{"POST", "/space/api/auth/session/restore", "", 204},
+		{"GET", "/space/_apps/chat/socket", "", 409},
+		{"GET", "/space/_apps/chat/socket?__space_generation=" + gen, "", 204},
+	} {
+		r := httptest.NewRequest(tc.method, "http://lan.local"+tc.path, nil)
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: handle})
+		r.Header.Set("Origin", "http://lan.local")
+		r.Header.Set("X-Space-Generation", tc.header)
+		if tc.method == "GET" {
+			r.Header.Set("Upgrade", "websocket")
+		}
+		w := httptest.NewRecorder()
+		lan.ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Errorf("%s got %d want %d", tc.path, w.Code, tc.want)
+		}
+		if w.Code == 409 && w.Header().Get("X-Request-Id") == "" {
+			t.Error("missing correlation ID")
 		}
 	}
 }

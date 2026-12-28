@@ -26,12 +26,26 @@ import (
 func (c *cloud) watchCredentials(ctx context.Context) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
+	cleanup := time.NewTicker(time.Minute)
+	defer cleanup.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
 			c.prune(ctx)
+		case <-cleanup.C:
+			for _, table := range []string{"login_slot", "add_confirmation", "login_attempt"} {
+				c.db.ExecContext(ctx, "DELETE FROM "+table+" WHERE expires_at<now()")
+			}
+			// Preserve terminal status, version and fingerprint for late reconciliation and replay safety.
+			c.db.ExecContext(ctx, `UPDATE management_result SET response=jsonb_set(response,'{result}',jsonb_build_object('version',response#>'{result,version}'))
+                    WHERE created_at < now()-interval '30 days' AND response->'result' ? 'enabled'`)
+			c.db.ExecContext(ctx, `DELETE FROM management_result m USING gateway_binding b
+                    WHERE m.binding_id=b.id AND b.state='retired' AND b.retired_at<now()-interval '30 days'`)
+			for _, table := range []string{"admin_session", "remote_session"} {
+				c.db.ExecContext(ctx, "DELETE FROM "+table+" WHERE expires_at<now()-interval '1 day'")
+			}
 		}
 	}
 }
@@ -108,16 +122,16 @@ func (c *cloud) admin(r *http.Request) (string, error) {
 
 func appError(w http.ResponseWriter, err error) {
 	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, access.ErrDenied) {
-		http.Error(w, "操作未获授权或记录已失效", 403)
+		failure(w, 403, "ACCESS_DENIED", "操作未获授权或记录已失效")
 		return
 	}
 	var pg *pq.Error
 	if errors.Is(err, access.ErrConflict) || (errors.As(err, &pg) && (pg.Code.Class() == "23" || pg.Code.Class() == "22")) {
-		http.Error(w, "状态或标识冲突，请刷新后重试", 409)
+		failure(w, 409, "CONFLICT", "状态或标识冲突，请刷新后重试")
 		return
 	}
 	log.Printf("Space operation failed (%T)", err)
-	http.Error(w, "服务暂不可用", 503)
+	failure(w, 503, "UNAVAILABLE", "服务暂不可用")
 }
 
 func (c *cloud) mountProduct(top *http.ServeMux) {
@@ -145,7 +159,7 @@ func (c *cloud) mountProduct(top *http.ServeMux) {
 					return
 				}
 				if !exists {
-					http.Error(w, "组织不存在", http.StatusNotFound)
+					failure(w, http.StatusNotFound, "NOT_FOUND", "组织不存在")
 					return
 				}
 			}
@@ -166,13 +180,13 @@ func (c *cloud) mountProduct(top *http.ServeMux) {
 	mux.HandleFunc("POST /api/gateway/register", func(w http.ResponseWriter, r *http.Request) {
 		var e credential.Enrollment
 		if decode(r, &e) != nil {
-			http.Error(w, "invalid registration", 400)
+			failure(w, 400, "INVALID_REQUEST", "invalid registration")
 			return
 		}
 		if err := c.db.Redeem(r.Context(), e); err != nil {
 			var pg *pq.Error
 			if errors.Is(err, sql.ErrNoRows) || errors.Is(err, access.ErrDenied) || errors.Is(err, access.ErrConflict) || (errors.As(err, &pg) && (pg.Code.Class() == "23" || pg.Code.Class() == "22")) {
-				http.Error(w, "registration rejected", 403)
+				failure(w, 403, "ACCESS_DENIED", "registration rejected")
 			} else {
 				appError(w, err)
 			}
@@ -181,10 +195,23 @@ func (c *cloud) mountProduct(top *http.ServeMux) {
 		c.prune(context.WithoutCancel(r.Context()))
 		w.WriteHeader(204)
 	})
+	mux.HandleFunc("POST /api/gateway/rotation", func(w http.ResponseWriter, r *http.Request) {
+		var input credential.RotationCheck
+		if decode(r, &input) != nil {
+			failure(w, 400, "INVALID_REQUEST", "无效的轮换请求")
+			return
+		}
+		state, err := c.db.CheckRotation(r.Context(), input)
+		if err != nil {
+			appError(w, err)
+			return
+		}
+		jsonOut(w, map[string]string{"state": state})
+	})
 	mux.HandleFunc("POST /api/gateway/verify", func(w http.ResponseWriter, r *http.Request) {
 		var e struct{ ID, Secret string }
 		if decode(r, &e) != nil {
-			http.Error(w, "invalid identity", 400)
+			failure(w, 400, "INVALID_REQUEST", "invalid identity")
 			return
 		}
 		if _, err := c.db.Authenticate(r.Context(), e.ID, e.Secret); err != nil {
@@ -193,6 +220,7 @@ func (c *cloud) mountProduct(top *http.ServeMux) {
 		}
 		w.WriteHeader(204)
 	})
+	mux.HandleFunc("POST /api/demo", c.requestDemo)
 	mux.HandleFunc("POST /api/admin/login", c.adminLogin)
 	mux.HandleFunc("POST /api/admin/logout", func(w http.ResponseWriter, r *http.Request) {
 		_, err := c.db.ExecContext(r.Context(), "UPDATE admin_session SET revoked_at=now() WHERE token_digest=$1", credential.Digest(cookie(r, "admin")))
@@ -206,10 +234,12 @@ func (c *cloud) mountProduct(top *http.ServeMux) {
 	mux.HandleFunc("/api/admin/", func(w http.ResponseWriter, r *http.Request) {
 		id, err := c.admin(r)
 		if err != nil {
-			http.Error(w, "请先登录管理后台", 401)
+			failure(w, 401, "AUTH_REQUIRED", "请先登录管理后台")
 			return
 		}
 		switch r.Method + " " + r.URL.Path {
+		case "GET /api/admin/demos":
+			c.demoRequests(w, r)
 		case "GET /api/admin/metrics":
 			c.adminMetrics(w, r)
 		case "GET /api/admin/events":
@@ -221,7 +251,7 @@ func (c *cloud) mountProduct(top *http.ServeMux) {
 		case "POST /api/admin/organizations":
 			var input access.Organization
 			if decode(r, &input) != nil {
-				http.Error(w, "组织信息有误", 400)
+				failure(w, 400, "INVALID_REQUEST", "组织信息有误")
 				return
 			}
 			if err := c.db.CreateOrganization(r.Context(), id, input); err != nil {
@@ -232,7 +262,7 @@ func (c *cloud) mountProduct(top *http.ServeMux) {
 		case "POST /api/admin/grants":
 			var g access.Grant
 			if decode(r, &g) != nil {
-				http.Error(w, "输入有误", 400)
+				failure(w, 400, "INVALID_REQUEST", "输入有误")
 				return
 			}
 			code, err := c.db.Issue(r.Context(), id, g)
@@ -244,12 +274,18 @@ func (c *cloud) mountProduct(top *http.ServeMux) {
 		case "POST /api/admin/change":
 			var change access.Change
 			if decode(r, &change) != nil {
-				http.Error(w, "输入有误", 400)
+				failure(w, 400, "INVALID_REQUEST", "输入有误")
 				return
 			}
 			if err := c.db.Change(r.Context(), id, change); err != nil {
 				appError(w, err)
 				return
+			}
+			switch change.Action {
+			case "disable":
+				c.interruptOrg(change.Org)
+			case "revoke-authorization", "revoke-session":
+				c.interrupt(change.ID)
 			}
 			if change.Action == "disable" || change.Action == "revoke-credential" {
 				c.prune(context.WithoutCancel(r.Context()))
@@ -259,6 +295,11 @@ func (c *cloud) mountProduct(top *http.ServeMux) {
 			http.NotFound(w, r)
 		}
 	})
+	mux.HandleFunc("GET /api/organizations", c.organizations)
+	mux.HandleFunc("POST /api/organizations/preview", c.preview)
+	mux.HandleFunc("POST /api/organizations/confirm", c.confirm)
+	mux.HandleFunc("POST /api/organizations/recover", c.confirm)
+	mux.HandleFunc("POST /api/organizations/remove", c.removeOrg)
 	mux.HandleFunc("POST /api/auth/start", c.startLogin)
 	mux.HandleFunc("POST /api/auth/login", c.memberLogin)
 	mux.HandleFunc("GET /api/auth/me", c.memberMe)
@@ -269,10 +310,11 @@ func (c *cloud) mountProduct(top *http.ServeMux) {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
 		if r.Method != "GET" && r.Method != "HEAD" {
-			if origin := r.Header.Get("Origin"); origin != "" {
+			if !strings.HasPrefix(r.URL.Path, "/api/gateway/") {
+				origin := r.Header.Get("Origin")
 				u, err := url.Parse(origin)
-				if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, r.Host) {
-					http.Error(w, "origin rejected", 403)
+				if err != nil || !samePublicOrigin(u, c.publicURL) {
+					failure(w, 403, "ACCESS_DENIED", "origin rejected")
 					return
 				}
 			}
@@ -286,19 +328,28 @@ var dummyPassword, _ = bcrypt.GenerateFromPassword([]byte("unavailable account")
 
 func (c *cloud) adminLogin(w http.ResponseWriter, r *http.Request) {
 	var v struct{ Login, Password string }
-	if decode(r, &v) != nil || len(v.Password) > 72 {
-		http.Error(w, "输入有误", 400)
+	if decode(r, &v) != nil || len(v.Password) > 72 || len(v.Login) > 254 {
+		failure(w, 400, "INVALID_REQUEST", "输入有误")
 		return
 	}
+	account := "admin-name:" + strings.ToLower(strings.TrimSpace(v.Login))
+	if limited("admin-ip:"+peer(r), 120) || limited(account, 12) {
+		failure(w, 429, "RATE_LIMIT", "请求过于频繁")
+		return
+	}
+
 	var id, hash string
 	err := c.db.QueryRowContext(r.Context(), "SELECT id,password_hash FROM cloud_admin WHERE login_name=$1 AND enabled", strings.ToLower(strings.TrimSpace(v.Login))).Scan(&id, &hash)
 	if err != nil {
 		hash = string(dummyPassword)
 	}
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(v.Password)) != nil || err != nil {
-		http.Error(w, "管理员账号或密码错误", 401)
+		failure(w, 401, "AUTH_REQUIRED", "管理员账号或密码错误")
 		return
 	}
+	limits.Lock()
+	delete(limits.by, account)
+	limits.Unlock()
 	token, d := credential.Token()
 	_, err = c.db.ExecContext(r.Context(), "INSERT INTO admin_session(admin_id,token_digest,expires_at) VALUES($1,$2,now()+interval '8 hours')", id, d)
 	if err != nil {
@@ -312,14 +363,14 @@ func (c *cloud) adminLogin(w http.ResponseWriter, r *http.Request) {
 func (c *cloud) adminState(w http.ResponseWriter, r *http.Request) {
 	const query = `SELECT coalesce(json_agg(row_to_json(x) ORDER BY x.code),'[]') FROM (
  SELECT o.id,o.org_code code,o.display_name name,o.enabled,
- counts.sessions,counts.users,coalesce((SELECT json_agg(row_to_json(y) ORDER BY y.state,y.created_at DESC,y.id) FROM (
+ counts.sessions,(SELECT count(*) FROM browser_grant g JOIN gateway_binding b ON b.id=g.binding_id WHERE b.org_id=o.id AND b.state='active' AND g.revoked_at IS NULL) grants,coalesce((SELECT json_agg(row_to_json(y) ORDER BY y.state,y.created_at DESC,y.id) FROM (
  SELECT b.id,b.state,b.gateway_identifier gateway,b.local_org_id local_org,b.created_at,b.activated_at,b.retired_at,
  (SELECT max(occurred_at) FROM audit_event WHERE action='gateway.online' AND binding_id=b.id) last_online,
  (SELECT action FROM audit_event WHERE action IN ('gateway.online','gateway.disconnected') AND binding_id=b.id ORDER BY occurred_at DESC LIMIT 1) last_connection_event,
  coalesce((SELECT json_agg(k.id) FROM gateway_credential k WHERE k.binding_id=b.id AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())),'[]') credentials,
  coalesce((SELECT json_agg(g.id) FROM registration_grant g WHERE g.binding_id=b.id AND used_at IS NULL AND revoked_at IS NULL AND expires_at>now()),'[]') grants
  FROM gateway_binding b WHERE b.org_id=o.id AND (b.state<>'retired' OR $1<>'') ) y),'[]') bindings FROM organization o
- LEFT JOIN LATERAL (SELECT count(*) sessions,count(DISTINCT s.local_user_id) users
+ LEFT JOIN LATERAL (SELECT count(*) sessions
  FROM remote_session s JOIN gateway_binding b ON b.id=s.binding_id WHERE b.org_id=o.id AND o.enabled
  AND b.state='active' AND s.revoked_at IS NULL AND s.expires_at>now()) counts ON true
  WHERE $1='' OR o.org_code=$1) x`
@@ -330,7 +381,7 @@ func (c *cloud) adminState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if org != "" && string(orgs) == "[]" {
-		http.Error(w, "组织不存在", http.StatusNotFound)
+		failure(w, http.StatusNotFound, "NOT_FOUND", "组织不存在")
 		return
 	}
 	if err := c.db.QueryRowContext(r.Context(), `SELECT coalesce(json_agg(row_to_json(x)),'[]') FROM (SELECT e.occurred_at,e.action,o.org_code org,coalesce(a.login_name,e.actor_id) actor,e.target_id target FROM audit_event e LEFT JOIN organization o ON o.id=e.org_id LEFT JOIN cloud_admin a ON a.id::text=e.actor_id WHERE $1='' OR o.org_code=$1 ORDER BY occurred_at DESC LIMIT 100)x`, org).Scan(&events); err != nil {
@@ -347,13 +398,13 @@ func (c *cloud) adminState(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	c.mu.RUnlock()
-	jsonOut(w, map[string]any{"organizations": orgs, "events": events, "online": online, "protocols": protocols})
+	jsonOut(w, map[string]any{"organizations": orgs, "events": events, "online": online, "protocols": protocols, "traffic": c.traffic.report(org)})
 }
 
 func (c *cloud) adminSessions(w http.ResponseWriter, r *http.Request) {
 	var sessions json.RawMessage
 	err := c.db.QueryRowContext(r.Context(), `SELECT coalesce(json_agg(row_to_json(x) ORDER BY x.expires_at DESC),'[]') FROM (
-        SELECT s.id,s.local_user_id,s.expires_at FROM remote_session s JOIN gateway_binding b ON b.id=s.binding_id
+        SELECT s.id,s.grant_id,s.expires_at,(SELECT created_at FROM browser_grant WHERE id=s.grant_id) AS added_at FROM remote_session s JOIN gateway_binding b ON b.id=s.binding_id
         JOIN organization o ON o.id=b.org_id WHERE o.org_code=$1 AND o.enabled AND b.state='active'
         AND s.revoked_at IS NULL AND s.expires_at>now()) x`, r.URL.Query().Get("org")).Scan(&sessions)
 	if err != nil {

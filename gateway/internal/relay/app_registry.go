@@ -9,10 +9,13 @@ import (
 	"log"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
+	"os"
 	"reflect"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -21,9 +24,10 @@ import (
 var mountKey = regexp.MustCompile(`^[a-z0-9][a-z0-9._~-]{0,99}$`)
 
 type appRegistry struct {
-	auth      *gatewayAuth
-	transport http.RoundTripper
-	current   atomic.Pointer[appSnapshot]
+	auth          *gatewayAuth
+	transport     http.RoundTripper
+	current       atomic.Pointer[appSnapshot]
+	lastDiscovery atomic.Int64
 }
 
 type appBinding struct {
@@ -33,6 +37,7 @@ type appBinding struct {
 }
 
 type appSnapshot struct {
+	faults   map[string]bool
 	bindings []appBinding
 	mounts   map[string]http.Handler
 	paths    []string
@@ -45,6 +50,9 @@ func startAppRegistry(auth *gatewayAuth, transport http.RoundTripper) (*appRegis
 		snapshot, err := registry.fetch(ctx)
 		if err != nil && ctx.Err() == nil {
 			log.Printf("Platform app discovery: %v", err)
+		}
+		if err == nil {
+			registry.lastDiscovery.Store(time.Now().Unix())
 		}
 		registry.current.Store(snapshot)
 	}
@@ -64,6 +72,35 @@ func startAppRegistry(auth *gatewayAuth, transport http.RoundTripper) (*appRegis
 	return registry, cancel
 }
 
+var hostLabel = regexp.MustCompile("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+
+func validAppHost(host string, allowLoopback bool) bool {
+	name := strings.TrimSuffix(strings.ToLower(host), ".")
+	switch strings.SplitN(name, ".", 2)[0] {
+	case "aithru-space-gateway", "aithru-space-relay", "aithru-platform", "platform", "gateway":
+		return false
+	}
+	if name == "host.docker.internal" || name == "metadata.google.internal" {
+		return false
+	}
+	if name == "localhost" || strings.HasSuffix(name, ".localhost") {
+		return allowLoopback
+	}
+	if addr, e := netip.ParseAddr(name); e == nil {
+		addr = addr.Unmap()
+		return addr.Zone() == "" && (addr.IsGlobalUnicast() || allowLoopback && addr.IsLoopback())
+	}
+	if strings.Trim(name, "0123456789.") == "" || len(name) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(name, ".") {
+		if !hostLabel.MatchString(label) {
+			return false
+		}
+	}
+	return true
+}
+
 func (reg *appRegistry) fetch(ctx context.Context) (*appSnapshot, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reg.auth.base+"/apps", nil)
 	if err != nil {
@@ -80,25 +117,51 @@ func (reg *appRegistry) fetch(ctx context.Context) (*appSnapshot, error) {
 	const maxSnapshot = 4 << 20
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSnapshot+1))
 	var list struct {
-		Apps []appBinding `json:"apps"`
+		Complete bool
+		Count    *int
+		Apps     []json.RawMessage `json:"apps"`
 	}
-	if err != nil || len(body) > maxSnapshot || json.Unmarshal(body, &list) != nil || list.Apps == nil {
+	if err != nil || len(body) > maxSnapshot || json.Unmarshal(body, &list) != nil || list.Apps == nil || !list.Complete || list.Count == nil || *list.Count != len(list.Apps) {
 		return nil, errors.New("invalid Platform app list")
 	}
-	if previous := reg.current.Load(); previous != nil && reflect.DeepEqual(previous.bindings, list.Apps) {
-		return previous, nil
-	}
-	snapshot := &appSnapshot{bindings: list.Apps, mounts: make(map[string]http.Handler, len(list.Apps))}
-	for _, app := range list.Apps {
-		key := app.AppKey
-		if !mountKey.MatchString(key) {
-			// Existing registry entries may have keys that cannot identify a mount.
+	apps := make([]appBinding, 0, len(list.Apps))
+	faults := make(map[string]bool)
+	seen := make(map[string]bool)
+	for _, raw := range list.Apps {
+		var item appBinding
+		var key struct{ AppKey string }
+		if json.Unmarshal(raw, &key) != nil || key.AppKey == "" {
+			return nil, errors.New("app without identity")
+		}
+		if seen[key.AppKey] || !mountKey.MatchString(key.AppKey) || json.Unmarshal(raw, &item) != nil {
+			faults[key.AppKey] = true
 			continue
 		}
-		u, err := url.Parse(app.Endpoint)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || (u.EscapedPath() != "" && u.EscapedPath() != "/") || u.ForceQuery || u.RawQuery != "" || strings.Contains(app.Endpoint, "#") || snapshot.mounts[key] != nil {
-			return nil, errors.New("invalid or duplicate Platform app binding")
+		seen[key.AppKey] = true
+		u, err := url.Parse(item.Endpoint)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || (u.EscapedPath() != "" && u.EscapedPath() != "/") || u.ForceQuery || u.RawQuery != "" || strings.Contains(item.Endpoint, "#") || !validAppHost(u.Hostname(), os.Getenv("GATEWAY_ALLOW_LOOPBACK_APPS") == "true") || strings.HasSuffix(u.Host, ":") {
+			faults[key.AppKey] = true
+			continue
 		}
+		if u.Port() != "" {
+			port, err := strconv.Atoi(u.Port())
+			if err != nil || port <= 0 || port > 65535 {
+				faults[key.AppKey] = true
+				continue
+			}
+		}
+		apps = append(apps, item)
+	}
+	if prev := reg.current.Load(); prev != nil && reflect.DeepEqual(prev.bindings, apps) && reflect.DeepEqual(prev.faults, faults) {
+		return prev, nil
+	}
+	snapshot := &appSnapshot{bindings: apps, faults: faults, mounts: make(map[string]http.Handler)}
+	for _, app := range apps {
+		key := app.AppKey
+		if faults[key] {
+			continue
+		}
+		u, _ := url.Parse(app.Endpoint)
 		prefix := "/_apps/" + key
 		proxy := upstreamProxy(key, u, reg.transport, true, prefix)
 		assets := &moduleAssets{app: app, transport: reg.transport}
@@ -117,6 +180,10 @@ func (reg *appRegistry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key, _, slash := strings.Cut(strings.TrimPrefix(r.URL.Path, "/_apps/"), "/")
+	if snapshot.faults[key] {
+		gatewayError(w, r, 503, "GATEWAY_APP_UNAVAILABLE")
+		return
+	}
 	handler := snapshot.mounts[key]
 	if handler == nil {
 		http.NotFound(w, r)

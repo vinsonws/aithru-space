@@ -40,6 +40,8 @@ type activeSession struct {
 }
 
 type cloud struct {
+	traffic    transfers
+	requests   streams
 	publicURL  *url.URL
 	credential string
 	digest     []byte
@@ -70,6 +72,11 @@ func (c *cloud) accept(s tunnel.Session, protocol string) {
 	if hello.Type == "HELLO" && hello.Version == tunnel.Version {
 		if c.db != nil {
 			identity, err = c.db.Authenticate(ctx, hello.ID, hello.Secret)
+			if errors.Is(err, access.ErrPaused) {
+				tunnel.Write(ctrl, tunnel.Message{Type: "PAUSED"})
+				tunnel.Read(ctrl)
+				return
+			}
 			// A temporary database outage must not make the gateway discard a valid identity.
 			if err != nil && !errors.Is(err, access.ErrDenied) {
 				return
@@ -89,7 +96,7 @@ func (c *cloud) accept(s tunnel.Session, protocol string) {
 		protocol: protocol, identity: identity, conn: s, id: rand.Text(), gen: c.generation.Add(1),
 		slots: make(chan struct{}, 96), waiters: make(chan struct{}, 32),
 	}
-	if err := tunnel.Write(ctrl, tunnel.Message{Type: "READY", ID: a.id}); err != nil {
+	if err := tunnel.Write(ctrl, tunnel.Message{Type: "READY", ID: a.id, Service: identity.Binding}); err != nil {
 		return
 	}
 	ack, err := tunnel.Read(ctrl)
@@ -120,6 +127,13 @@ func (c *cloud) accept(s tunnel.Session, protocol string) {
 		}
 	}
 	log.Printf("online credential=%s transport=%s session=%s", identity.Credential, protocol, a.id)
+	if c.db != nil {
+		if tunnel.Write(ctrl, tunnel.Message{Type: "PUBLISHED", ID: a.id, Service: c.publicURL.String()}) != nil {
+			c.removeActive(a)
+			return
+		}
+		go c.management(a)
+	}
 	tunnel.PingLoop(ctrl)
 	c.removeActive(a)
 	a.transport.CloseIdleConnections()

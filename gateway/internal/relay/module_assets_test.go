@@ -13,6 +13,7 @@ import (
 )
 
 func TestModuleAssets(t *testing.T) {
+	t.Setenv("GATEWAY_ALLOW_LOOPBACK_APPS", "true")
 	const js = "export default 1"
 	digest := func(data string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(data))) }
 	entries := []string{"app", "companion", "shared", "widgets/note"}
@@ -64,7 +65,7 @@ func TestModuleAssets(t *testing.T) {
 	defer provider.Close()
 	var snapshot atomic.Value
 	publish := func(modules *moduleBinding) {
-		data, _ := json.Marshal(map[string]any{"apps": []appBinding{{"agent", provider.URL, modules}}})
+		data, _ := json.Marshal(map[string]any{"complete": true, "count": 1, "apps": []appBinding{{"agent", provider.URL, modules}}})
 		snapshot.Store(data)
 	}
 	publish(&moduleBinding{release, entries})

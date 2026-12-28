@@ -52,12 +52,18 @@
           <h1 id="login-title">登录</h1>
           <p id="description">输入账号信息以访问 Aithru Space。</p>
         </header>
-        <form id="login" method="post" action="{{if .Cloud}}/api/auth/login{{else}}/space/api/auth/session/login{{end}}">
+        {{if .Cloud}}
+        <div id="organizations" class="organization-list"></div>
+        <form id="addOrg" class="field">
+          <label for="invitation" data-text="invitation">组织添加码</label>
+          <input id="invitation" autocomplete="off" required maxlength="128" placeholder="输入管理员提供的添加码">
+          <button type="submit" data-text="preview">核对组织</button>
+        </form>
+        <label class="temporary"><input type="checkbox" id="temporary"> <span data-text="temporary">仅本次使用（共用设备）</span></label>
+        <p role="alert" id="orgError"></p>
+        {{end}}
+        <form id="login" {{if .Cloud}}hidden{{end}} method="post" action="{{if .Cloud}}/api/auth/login{{else}}/space/api/auth/session/login{{end}}">
           <fieldset id="credentials" aria-labelledby="login-title">
-            {{if .Cloud}}<div class="field">
-              <label for="org" data-text="org">组织名称</label>
-              <input id="org" name="org" autocomplete="organization" placeholder="请输入组织名称或登录标识" required>
-            </div>{{end}}
             <div class="field">
               <label for="identifier" data-text="identifier">邮箱或工号</label>
               <input id="identifier" name="identifier" autocomplete="username" maxlength="320" placeholder="请输入邮箱或工号" required>

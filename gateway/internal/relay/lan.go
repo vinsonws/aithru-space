@@ -14,7 +14,7 @@ import (
 )
 
 // Match the complete browser authority. Unknown hosts have no upstream.
-func (routes Routes) LANHandler(statusHost string, sites []string, ipSite string, publishedIP bool) (http.Handler, error) {
+func (routes Routes) LANHandler(statusHost string, sites []string, ipSite string, publishedIP bool, port ...uint16) (http.Handler, error) {
 	hosts := make(map[string]http.Handler)
 	add := func(host string, h http.Handler) error {
 		host = strings.ToLower(host)
@@ -60,11 +60,33 @@ func (routes Routes) LANHandler(statusHost string, sites []string, ipSite string
 		return nil, errors.New("configure a -site, -ip-site or -status-host with -listen")
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if (r.Method != "GET" && r.Method != "HEAD" || r.Header.Get("Upgrade") != "") && (r.Header.Get("Origin") == "" || !sameOriginWrite(r)) {
+			gatewayError(w, r, 403, "GATEWAY_ORIGIN_DENIED")
+			return
+		}
+		gen := r.Header.Get("X-Space-Generation")
+		if r.Header.Get("Upgrade") != "" && r.URL.Query().Has("__space_generation") {
+			q := r.URL.Query()
+			gen = q.Get("__space_generation")
+			q.Del("__space_generation")
+			r.URL.RawQuery = q.Encode()
+		}
+		handle := browserSession(r)
+		path := strings.TrimPrefix(r.URL.Path, "/space")
+		required := handle != "" && (r.Header.Get("Upgrade") != "" || (r.Method != "GET" && r.Method != "HEAD" && path != "/api/auth/session/login" && path != "/api/auth/session/restore"))
+		if gen != "" && handle == "" {
+			gatewayError(w, r, 401, "GATEWAY_SESSION_EXPIRED")
+			return
+		}
+		if (required || gen != "") && gen != lanGeneration(handle) {
+			gatewayError(w, r, 409, "GATEWAY_SESSION_CHANGED")
+			return
+		}
 		if h := hosts[strings.ToLower(r.Host)]; h != nil {
 			h.ServeHTTP(w, r)
 			return
 		}
-		if ipService != nil && matchesListenerIP(r, publishedIP) {
+		if ipService != nil && matchesListenerIP(r, publishedIP, port...) {
 			ipService.ServeHTTP(w, r)
 			return
 		}
@@ -151,9 +173,9 @@ func (w workspaceResponse) WriteHeader(status int) {
 	w.ResponseWriter.WriteHeader(status)
 }
 
-// Docker port publishing preserves the port and the browser Host, but the
+// Docker port publishing preserves the browser Host, but the
 // connection destination is the container IP. Only literal IP hosts qualify.
-func matchesListenerIP(r *http.Request, publishedIP bool) bool {
+func matchesListenerIP(r *http.Request, publishedIP bool, port ...uint16) bool {
 	dst, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
 	if !ok {
 		return false
@@ -167,5 +189,9 @@ func matchesListenerIP(r *http.Request, publishedIP bool) bool {
 		authority, err = netip.ParseAddrPort(r.Host + port)
 	}
 	local := dst.AddrPort()
-	return err == nil && authority.Port() == local.Port() && (publishedIP || authority.Addr().Unmap() == local.Addr().Unmap())
+	expected := local.Port()
+	if publishedIP && len(port) > 0 && port[0] != 0 {
+		expected = port[0]
+	}
+	return err == nil && authority.Port() == expected && (publishedIP || authority.Addr().Unmap() == local.Addr().Unmap())
 }

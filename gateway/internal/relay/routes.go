@@ -16,6 +16,7 @@ import (
 
 // http.Server consumes authenticated logical connections just like a listener.
 type service struct {
+	management    manager
 	name          string
 	handler       http.Handler
 	auth          *gatewayAuth
@@ -79,17 +80,19 @@ func NewRoutes(upstreams map[string]string, platformAPI string) (Routes, error) 
 			mux.Handle("/", s.handler)
 			mux.HandleFunc("/api/health", gatewayHealth)
 			s.auth = auth
+			s.management.auth = auth
 			var portalAPI http.Handler
 			var registry *appRegistry
 			if auth != nil {
 				portalAPI = auth.portalProxy()
 				registry, s.stopDiscovery = startAppRegistry(auth, s.transport)
+				s.management.apps = registry
 				mux.Handle("/_apps/", registry)
 				mux.Handle("/_auth/", http.NotFoundHandler())
 				mux.HandleFunc("/api/auth/session", auth.currentSession)
 			}
 			s.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if strings.HasPrefix(r.URL.Path, "/api/internal/gateway") || strings.HasPrefix(r.URL.Path, "/api/internal/authz/") ||
+				if strings.HasPrefix(strings.TrimPrefix(r.URL.Path, "/space"), "/internal/cloud") || strings.HasPrefix(r.URL.Path, "/api/internal/gateway") || strings.HasPrefix(r.URL.Path, "/api/internal/authz/") ||
 					privateAppEndpoint(r.URL.Path) {
 					http.NotFound(w, r)
 					return

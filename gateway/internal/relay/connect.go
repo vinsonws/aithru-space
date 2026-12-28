@@ -34,6 +34,10 @@ func (services Routes) Connect(ctx context.Context, p, addr string, cfg *tls.Con
 	if err != nil {
 		return time.Time{}, err
 	}
+	if m.Type == "PAUSED" {
+		tunnel.Write(ctrl, tunnel.Message{Type: "ACK"})
+		return time.Time{}, tunnel.ErrPaused
+	}
 	if m.Type == "REJECT" {
 		tunnel.Write(ctrl, tunnel.Message{Type: "ACK"})
 		return time.Time{}, tunnel.ErrRejected
@@ -43,6 +47,17 @@ func (services Routes) Connect(ctx context.Context, p, addr string, cfg *tls.Con
 	}
 	if err := tunnel.Write(ctrl, tunnel.Message{Type: "READY_ACK", ID: m.ID}); err != nil {
 		return time.Time{}, err
+	}
+	if m.Service != "" {
+		msg, err := tunnel.Read(ctrl)
+		if err != nil || msg.Type != "PUBLISHED" || msg.ID != m.ID {
+			return time.Time{}, errors.New("connection not published")
+		}
+		if platform := services["platform"]; platform != nil {
+			ch := &channel{conn: s, binding: m.Service, origin: msg.Service, protocol: p, since: time.Now()}
+			platform.management.live.Store(ch)
+			defer platform.management.live.CompareAndSwap(ch, nil)
+		}
 	}
 	ctrl.SetDeadline(time.Time{})
 	cancel()

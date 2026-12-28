@@ -23,18 +23,20 @@ const (
 )
 
 var (
+	ErrPaused         = errors.New("organization paused")
 	ErrRejected       = errors.New("credential or protocol version rejected")
 	ErrUnknownService = errors.New("unknown service")
 	ValidID           = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
 )
 
 type Message struct {
-	Type    string `json:"type"`
-	Version int    `json:"version,omitempty"`
-	ID      string `json:"id,omitempty"`
-	Secret  string `json:"secret,omitempty"`
-	Service string `json:"service,omitempty"`
-	Seq     uint64 `json:"seq,omitempty"`
+	Data    json.RawMessage `json:"data,omitempty"`
+	Type    string          `json:"type"`
+	Version int             `json:"version,omitempty"`
+	ID      string          `json:"id,omitempty"`
+	Secret  string          `json:"secret,omitempty"`
+	Service string          `json:"service,omitempty"`
+	Seq     uint64          `json:"seq,omitempty"`
 }
 
 func Read(r io.Reader) (Message, error) {

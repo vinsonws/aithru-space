@@ -24,3 +24,9 @@ func Digest(token string) []byte {
 	h := sha256.Sum256(b)
 	return h[:]
 }
+
+// RotationCheck is only accepted on the HTTPS device endpoint.
+type RotationCheck struct {
+	Org, Gateway, ID, Secret, CandidateID, CandidateSecret, GrantDigest string
+	Cancel                                                              bool
+}

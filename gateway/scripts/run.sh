@@ -13,15 +13,15 @@ Usage: ./gateway/scripts/run.sh dev [gateway flags] [name=http(s)://upstream ...
 Development:
   Register a fresh Gateway with the local development Cloud on each start.
   SPACE_DEV_PORT and SPACE_DEV_DIR select the Cloud port and certificate directory.
-  Default health URL: http://localhost:18088/api/health
+  Default health URL: http://localhost/api/health
   Set GATEWAY_PLATFORM_WEB_URL to the Platform Web address (empty for registration only).
-  Gateway home: http://<Gateway-IP>:18088/
-  Gateway login: http://<Gateway-IP>:18088/space/login
+  Gateway home: http://<Gateway-IP>/
+  Gateway login: http://<Gateway-IP>/space/login
   SPACE_GATEWAY_DEV_PORT overrides the port.
   Default Cloud login code: devorg. New outlets use the Cloud organization UUID.
   Gateway login: ./gateway/scripts/run.sh dev -org east platform=http://127.0.0.1:18080
   If Platform uses a separate internal organization ID, add -local-org <platform-org-id>.
-  Example: ./gateway/scripts/run.sh dev -site echo.localhost:18088=echo echo=http://127.0.0.1:8080
+  Example: ./gateway/scripts/run.sh dev -site echo.localhost=echo echo=http://127.0.0.1:8080
 HELP
 }
 
@@ -41,7 +41,16 @@ case ${1:-dev} in
     fi
     GATEWAY_GIT_TAG=$(git -C "$gateway_dir" rev-parse --short=12 HEAD 2>/dev/null || echo latest)
     export GATEWAY_GIT_TAG
-    compose() { docker compose --env-file "$env_file" -f "$compose_dir/docker-compose.yml" "$@"; }
+    management=false
+    if docker network inspect aithru-space-management --format '{{.Internal}}' 2>/dev/null | grep -qx true; then
+      management=true
+    else
+      echo "Management network unavailable or not internal. Starting without the management listener." >&2
+    fi
+    compose() {
+      if [ "$management" = true ]; then set -- -f "$compose_dir/docker-compose.management.yml" "$@"; fi
+      docker compose --env-file "$env_file" -f "$compose_dir/docker-compose.yml" "$@"
+    }
     if [ "$1" = down ]; then compose down; exit; fi
     compose config --quiet
     compose up --build -d --force-recreate --wait --wait-timeout 60

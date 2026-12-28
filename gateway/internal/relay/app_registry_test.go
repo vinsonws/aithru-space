@@ -12,7 +12,7 @@ import (
 )
 
 func TestPlatformMountLifecycle(t *testing.T) {
-	t.Parallel()
+	t.Setenv("GATEWAY_ALLOW_LOOPBACK_APPS", "true")
 	app := func(name string) *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || r.Header.Get("X-Aithru-Subject-Token") != "" || r.Header.Get("X-Aithru-Activity") != "" {
@@ -39,8 +39,10 @@ func TestPlatformMountLifecycle(t *testing.T) {
 	defer moved.Close()
 	var activity atomic.Int32
 	var list atomic.Value
-	binding := func(origin string) string { return fmt.Sprintf(`{"apps":[{"appKey":"drive","endpoint":%q}]}`, origin) }
-	list.Store(fmt.Sprintf(`{"apps":[{"appKey":"drive","endpoint":%q},{"appKey":"agent","endpoint":%q}]}`, old.URL, old.URL))
+	binding := func(origin string) string {
+		return fmt.Sprintf(`{"complete":true,"count":1,"apps":[{"appKey":"drive","endpoint":%q}]}`, origin)
+	}
+	list.Store(fmt.Sprintf(`{"complete":true,"count":2,"apps":[{"appKey":"drive","endpoint":%q},{"appKey":"agent","endpoint":%q}]}`, old.URL, old.URL))
 	handle := strings.Repeat("a", 43)
 	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -53,7 +55,7 @@ func TestPlatformMountLifecycle(t *testing.T) {
 			if r.Header.Get(sessionHeader) != handle {
 				t.Error("missing session handle")
 			}
-			fmt.Fprint(w, `{"user":{"id":"reader"},"currentOrg":{"id":"company"},"idleExpiresAt":"2099-01-01T00:00:00Z","absoluteExpiresAt":"2099-01-02T00:00:00Z"}`)
+			fmt.Fprint(w, `{"publicRef":"ref","user":{"id":"reader"},"currentOrg":{"id":"company"},"idleExpiresAt":"2099-01-01T00:00:00Z","absoluteExpiresAt":"2099-01-02T00:00:00Z"}`)
 		case "/api/internal/gateway/sessions/activity":
 			if r.Method != "POST" || r.Header.Get(sessionHeader) != handle {
 				t.Error("invalid session activity")
@@ -84,7 +86,8 @@ func TestPlatformMountLifecycle(t *testing.T) {
 		}
 		if cloud {
 			r = r.WithContext(context.WithValue(r.Context(), tunnelRequest{}, true))
-			r.Header.Set("X-Space-Member-Id", "reader")
+			r.Header.Set("X-Space-Session", "ref")
+			r.Header.Set("X-Space-Binding", "binding")
 			r.Header.Set("X-Space-Local-Org-Id", "company")
 		}
 		if origin != "" {
@@ -169,7 +172,8 @@ func TestPlatformMountLifecycle(t *testing.T) {
 
 	r := httptest.NewRequest("GET", "http://gateway/_apps/agent/api/items", nil)
 	r.AddCookie(&http.Cookie{Name: sessionCookie, Value: handle})
-	r.Header.Set("X-Space-Member-Id", "reader")
+	r.Header.Set("X-Space-Session", "ref")
+	r.Header.Set("X-Space-Binding", "binding")
 	r.Header.Set("X-Space-Local-Org-Id", "other")
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), tunnelRequest{}, true)))
@@ -194,7 +198,7 @@ func TestPlatformMountLifecycle(t *testing.T) {
 		body, paths string
 	}{
 		{binding(moved.URL), 200, "second/", "/apps/drive"},
-		{`{"apps":[]}`, 404, "", ""},
+		{`{"complete":true,"count":0,"apps":[]}`, 404, "", ""},
 		{`{}`, 503, "", ""},
 		{binding(old.URL), 200, "first/", "/apps/drive"},
 	} {
@@ -213,5 +217,16 @@ func TestPlatformMountLifecycle(t *testing.T) {
 		if h := request("GET", "/api/portal/apps", true, false, "").Header().Get("X-Aithru-App-Paths"); h != update.paths {
 			t.Fatalf("stale portal paths %q", h)
 		}
+	}
+}
+
+func TestReservedAppHosts(t *testing.T) {
+	for _, host := range []string{"gateway", "platform", "AITHRU-SPACE-GATEWAY.", "aithru-platform", "localhost", "127.0.0.1", "::1", "::", "169.254.169.254", "::ffff:127.0.0.1", "0.0.0.0", "a..b"} {
+		if validAppHost(host, false) {
+			t.Errorf("accepted %s", host)
+		}
+	}
+	if !validAppHost("drive.local", false) || !validAppHost("172.25.0.11", false) || !validAppHost("127.0.0.1", true) {
+		t.Error("valid app address rejected")
 	}
 }

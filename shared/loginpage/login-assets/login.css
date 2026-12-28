@@ -106,3 +106,12 @@ button:disabled { opacity: .5; cursor: default; }
 .cloud-login-column { width:100%; display:grid; justify-items:center; gap:16px; }
 .cloud-home { color:rgba(255,255,255,.75); font:600 11px/1.6 ui-monospace,monospace; letter-spacing:.04em; text-decoration:none; }
 .cloud-home:hover { color:white; }
+
+.organization-list, .organization-list > div { display:flex; gap:10px; flex-wrap:wrap; align-items:center }
+.organization-list { flex-direction:column; align-items:stretch; margin:16px 0; max-height:36vh; overflow:auto }
+.organization-list button { color:inherit; padding:11px 14px; border:1px solid #8886; border-radius:10px; cursor:pointer; background:transparent; overflow-wrap:anywhere }
+.organization-list button:first-child { flex:1; text-align:left }
+.organization-list button:hover { background:#8284eb1a }
+.temporary { display:flex; align-items:center; gap:8px; font-size:14px; margin:16px 0 }
+#orgError { color:#ce4949; font-size:14px }
+#login[hidden], #addOrg[hidden] { display:none }

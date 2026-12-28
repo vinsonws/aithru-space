@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -22,14 +24,27 @@ const sessionHeader = "X-Aithru-Session"
 var identityID = regexp.MustCompile(`^[A-Za-z0-9_:-]{1,128}$`)
 var handlePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 
-func matchesPortalBinding(r *http.Request, user, org string) bool {
-	return r.Context().Value(tunnelRequest{}) == nil || (user == r.Header.Get("X-Space-Member-Id") && org == r.Header.Get("X-Space-Local-Org-Id"))
+func trustedEntry(dst http.Header, r *http.Request) {
+	if r.Context().Value(tunnelRequest{}) == nil {
+		dst.Set("X-Space-Entry", "lan")
+		return
+	}
+	dst.Set("X-Space-Entry", "public")
+	for _, name := range []string{"X-Space-Session", "X-Space-Binding", "X-Space-Local-Org-Id"} {
+		dst.Set(name, r.Header.Get(name))
+	}
+}
+
+func matchesPortalBinding(r *http.Request, ref, org string) bool {
+	return r.Context().Value(tunnelRequest{}) == nil || (ref != "" && ref == r.Header.Get("X-Space-Session") && org == r.Header.Get("X-Space-Local-Org-Id") && r.Header.Get("X-Space-Binding") != "")
 }
 
 type verifiedIdentityKey struct{}
 type gatewayAuth struct {
-	base   string
-	client *http.Client
+	base         string
+	client       *http.Client
+	lastVerified atomic.Int64
+	lastBusiness atomic.Int64
 }
 
 func newGatewayAuth(platformWeb, platformAPI string) (*gatewayAuth, error) {
@@ -62,11 +77,36 @@ func ensureRequestID(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Request-Id", id)
 }
 
+// Keep the structured upstream error (including any validation details)
+// while assigning one trace ID to both header and body.
+func sessionFailure(w http.ResponseWriter, data []byte, id string) []byte {
+	if requestIDPattern.MatchString(id) {
+		w.Header().Set("X-Request-ID", id)
+		return data
+	}
+	var object map[string]json.RawMessage
+	var problem map[string]json.RawMessage
+	if json.Unmarshal(data, &object) != nil || json.Unmarshal(object["error"], &problem) != nil || problem == nil {
+		return data
+	}
+	problem["requestId"], _ = json.Marshal(w.Header().Get("X-Request-ID"))
+	object["error"], _ = json.Marshal(problem)
+	out, _ := json.Marshal(object)
+	return out
+}
+
 func gatewayError(w http.ResponseWriter, r *http.Request, status int, code string) {
+	ensureRequestID(w, r)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": code, "message": http.StatusText(status), "requestId": r.Header.Get("X-Request-Id")}})
+}
+
+// Expose a comparison value without exposing the HttpOnly handle.
+func lanGeneration(handle string) string {
+	digest := sha256.Sum256([]byte(handle))
+	return "lan-" + hex.EncodeToString(digest[:])
 }
 
 func browserSession(r *http.Request) string {
@@ -106,6 +146,7 @@ func (a *gatewayAuth) request(r *http.Request, method, path string, body io.Read
 		}
 	}
 	req.Header.Set("X-Request-Id", r.Header.Get("X-Request-Id"))
+	trustedEntry(req.Header, r)
 	req.Header.Set("User-Agent", r.UserAgent())
 	return a.client.Do(req)
 }
@@ -126,7 +167,8 @@ func (a *gatewayAuth) loadSession(w http.ResponseWriter, r *http.Request, view *
 		return false
 	}
 	defer resp.Body.Close()
-	if id := resp.Header.Get("X-Request-Id"); id != "" {
+	if id := resp.Header.Get("X-Request-Id"); requestIDPattern.MatchString(id) {
+		r.Header.Set("X-Request-Id", id)
 		w.Header().Set("X-Request-Id", id)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 65537))
@@ -146,6 +188,7 @@ func (a *gatewayAuth) loadSession(w http.ResponseWriter, r *http.Request, view *
 				onDenied()
 				return false
 			}
+			data = sessionFailure(w, data, failure.Error.RequestId)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(resp.StatusCode)
 			w.Write(data)
@@ -205,11 +248,19 @@ func (a *gatewayAuth) portalSession(w http.ResponseWriter, r *http.Request, path
 		return
 	}
 	if resp.StatusCode != 200 {
-		var failure struct{ Error struct{ Code string } }
+		var failure struct {
+			Error struct{ Code, RequestID string }
+		}
 		if json.Unmarshal(data, &failure) != nil || failure.Error.Code == "" {
 			gatewayError(w, r, 503, "GATEWAY_AUTH_UNAVAILABLE")
 			return
 		}
+		if resp.StatusCode == http.StatusTooManyRequests || failure.Error.Code == "AITHRU_AUTH_LOGIN_LOCKED" {
+			if retry := resp.Header.Get("Retry-After"); retry != "" {
+				w.Header().Set("Retry-After", retry)
+			}
+		}
+		data = sessionFailure(w, data, failure.Error.RequestID)
 		if path != "/sessions" && (resp.StatusCode == 401 || failure.Error.Code == "AITHRU_AUTH_USER_DISABLED" || failure.Error.Code == "AITHRU_AUTH_ORG_MEMBER_REQUIRED") {
 			http.SetCookie(w, gatewayCookie(r, ""))
 		}
@@ -219,14 +270,21 @@ func (a *gatewayAuth) portalSession(w http.ResponseWriter, r *http.Request, path
 			gatewayError(w, r, 503, "GATEWAY_INVALID_SESSION")
 			return
 		}
+		if r.Context().Value(tunnelRequest{}) != nil && path != "/sessions/logout" {
+			delete(view, "sessionId")
+			view["publicRef"], _ = json.Marshal(r.Header.Get("X-Space-Session"))
+		}
 		delete(view, "refreshToken")
 		delete(view, "accessToken")
 		if path == "/sessions/logout" && string(view["success"]) != "true" {
 			gatewayError(w, r, 503, "GATEWAY_LOGOUT_UNCONFIRMED")
 			return
 		}
-		data, _ = json.Marshal(view)
 		handle := resp.Header.Get(sessionHeader)
+		if r.Context().Value(tunnelRequest{}) == nil && path != "/sessions/logout" {
+			view["generation"], _ = json.Marshal(lanGeneration(handle))
+		}
+		data, _ = json.Marshal(view)
 		if path == "/sessions/logout" {
 			handle = ""
 		} else if !handlePattern.MatchString(handle) || (path != "/sessions" && handle != browserSession(r)) {
@@ -237,6 +295,10 @@ func (a *gatewayAuth) portalSession(w http.ResponseWriter, r *http.Request, path
 		if handle != "" && !setSessionDeadline(cookie, resp) {
 			gatewayError(w, r, 503, "GATEWAY_INVALID_SESSION")
 			return
+		}
+		if handle != "" {
+			view["expiresAt"], _ = json.Marshal(cookie.Expires)
+			data, _ = json.Marshal(view)
 		}
 		http.SetCookie(w, cookie)
 	}
@@ -264,6 +326,7 @@ func (a *gatewayAuth) currentSession(w http.ResponseWriter, r *http.Request) {
 }
 
 type sessionView struct {
+	Ref  string `json:"publicRef,omitempty"`
 	User struct {
 		ID          string `json:"id"`
 		DisplayName string `json:"displayName"`
@@ -286,7 +349,7 @@ func (a *gatewayAuth) verifiedSession(w http.ResponseWriter, r *http.Request, on
 		gatewayError(w, r, 503, "GATEWAY_INVALID_SESSION")
 		return nil
 	}
-	if !matchesPortalBinding(r, view.User.ID, view.CurrentOrg.ID) {
+	if !matchesPortalBinding(r, view.Ref, view.CurrentOrg.ID) {
 		gatewayError(w, r, 403, "GATEWAY_MEMBER_MISMATCH")
 		return nil
 	}
@@ -294,6 +357,7 @@ func (a *gatewayAuth) verifiedSession(w http.ResponseWriter, r *http.Request, on
 		gatewayError(w, r, 401, "AITHRU_AUTH_INVALID_TOKEN")
 		return nil
 	}
+	a.lastVerified.Store(time.Now().Unix())
 	return &view
 }
 
@@ -315,7 +379,7 @@ func (a *gatewayAuth) watchSession(r *http.Request, initial *sessionView, cancel
 				resp.Body.Close()
 			}
 			valid := err == nil && resp.StatusCode == http.StatusOK && ctx.Err() == nil &&
-				current.User.ID == initial.User.ID && current.CurrentOrg.ID == initial.CurrentOrg.ID
+				matchesPortalBinding(r, current.Ref, current.CurrentOrg.ID) && current.User.ID == initial.User.ID && current.CurrentOrg.ID == initial.CurrentOrg.ID
 			stop()
 			if !valid || window(&current) <= 0 {
 				cancel()
@@ -333,7 +397,7 @@ func (a *gatewayAuth) watchSession(r *http.Request, initial *sessionView, cancel
 }
 
 func scrubGatewayHeaders(r *http.Request) {
-	for _, key := range []string{"X-Aithru-Portal-Session", "X-Aithru-User-Id", "X-Aithru-Org-Id", "X-Aithru-Actor-Type", "X-Aithru-Actor-App", "X-Aithru-Bot-Id", "X-Aithru-Bot-Epoch", "X-Aithru-Run-Id", "X-Aithru-Tool-Call-Id", "X-Aithru-Call-Chain", sessionHeader, "X-Space-Member-Id", "X-Space-Local-Org-Id"} {
+	for _, key := range []string{"X-Aithru-Portal-Session", "X-Aithru-User-Id", "X-Aithru-Org-Id", "X-Aithru-Actor-Type", "X-Aithru-Actor-App", "X-Aithru-Bot-Id", "X-Aithru-Bot-Epoch", "X-Aithru-Run-Id", "X-Aithru-Tool-Call-Id", "X-Aithru-Call-Chain", sessionHeader, "X-Space-Session", "X-Space-Entry", "X-Space-Binding", "X-Space-Generation", "X-Space-Member-Id", "X-Space-Local-Org-Id"} {
 		r.Header.Del(key)
 	}
 	if len(r.CookiesNamed(sessionCookie)) > 0 || len(r.CookiesNamed("AITHRU_REFRESH")) > 0 {
@@ -360,7 +424,7 @@ func sameOriginWrite(r *http.Request) bool {
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	return err == nil && u.Scheme == scheme && strings.EqualFold(u.Host, r.Host)
+	return err == nil && u.Scheme == scheme && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == "" && strings.EqualFold(strings.TrimSuffix(u.Host, map[string]string{"http": ":80", "https": ":443"}[scheme]), strings.TrimSuffix(r.Host, map[string]string{"http": ":80", "https": ":443"}[scheme]))
 }
 
 func portalAPIPath(path string) bool {
@@ -387,6 +451,7 @@ func (a *gatewayAuth) portalProxy() http.Handler {
 	proxy := &httputil.ReverseProxy{Rewrite: func(p *httputil.ProxyRequest) {
 		p.SetURL(base)
 		scrubGatewayHeaders(p.Out)
+		trustedEntry(p.Out.Header, p.In)
 		p.Out.Header.Del("Authorization")
 		p.Out.Header.Del("Cookie")
 		p.Out.Header.Del("X-Aithru-Activity")
@@ -432,17 +497,17 @@ func setSessionDeadline(cookie *http.Cookie, resp *http.Response) bool {
 // Both portal and app traffic renew only after a successful interaction.
 // A renewal outage must not cause the caller to replay a completed write.
 func (a *gatewayAuth) serveBusinessAPI(w http.ResponseWriter, r *http.Request, proxy *httputil.ReverseProxy) {
-	if r.Header.Get("X-Aithru-Activity") != "interactive" || !sameOriginWrite(r) ||
-		r.Header.Get("Sec-Fetch-Site") == "same-site" || strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
-		proxy.ServeHTTP(w, r)
-		return
-	}
+	interactive := r.Header.Get("X-Aithru-Activity") == "interactive" && sameOriginWrite(r) &&
+		r.Header.Get("Sec-Fetch-Site") != "same-site" && !strings.Contains(r.Header.Get("Accept"), "text/event-stream")
 	active := *proxy
 	active.ModifyResponse = func(resp *http.Response) error {
 		if err := proxy.ModifyResponse(resp); err != nil {
 			return err
 		}
-		if resp.StatusCode/100 != 2 || strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		if resp.StatusCode/100 == 2 {
+			a.lastBusiness.Store(time.Now().Unix())
+		}
+		if !interactive || resp.StatusCode/100 != 2 || strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 			return nil
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), time.Second)

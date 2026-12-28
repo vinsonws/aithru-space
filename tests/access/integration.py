@@ -48,9 +48,15 @@ class Platform(BaseHTTPRequestHandler):
         if self.path.startswith("/api/internal/gateway/"):
             assert self.headers.get("Authorization") is None
         session = {"accessToken":"fixture-access","sessionId":"s1","user":{"id":"u1","displayName":"测试成员"},"currentOrg":{"id":self.server.org_id}}
-        if self.path == "/api/internal/gateway/sessions" and body == {"identifier":"00127","password":"fixture-password"}:
+        if self.path == "/api/internal/gateway/sessions" and body.get("identifier") == "fixture-locked":
+            self.answer({"error":{"code":"AITHRU_AUTH_LOGIN_LOCKED"}},status=401,retry=17)
+        elif self.path == "/api/internal/gateway/sessions" and body == {"identifier":"00127","password":"fixture-password"}:
             self.answer({**session,"refreshToken":"fixture-refresh"})
         elif self.path == "/api/internal/gateway/sessions/restore" and body == {} and not self.headers.get("Cookie") and self.headers.get("X-Aithru-Session") == "a"*43:
+            failure = getattr(self.server,"restore_failure",None)
+            if failure:
+                self.answer({"error":{"code":failure}}, status=403)
+                return
             self.answer(session)
         elif self.path == "/api/internal/gateway/sessions/activity":
             assert self.headers.get("X-Aithru-Session") == "a"*43
@@ -79,17 +85,54 @@ class Platform(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(content)
         elif self.path == "/api/internal/gateway/apps":
-            self.answer({"apps": [{"appKey": "reports", "endpoint": self.server.reports_url}]})
+            self.answer({"complete":True,"count":1,"apps": [{"appKey": "reports", "endpoint": self.server.reports_url}]})
         elif self.path == "/api/internal/gateway/sessions/current":
             if self.headers.get("X-Aithru-Session") != "a"*43:
                 self.answer({"error":{"code":"AITHRU_AUTH_INVALID_TOKEN"}}, status=401)
             else:
-                self.answer({"user":{"id":"u1"},"currentOrg":{"id":self.server.org_id},
+                self.answer({"publicRef":self.headers.get("X-Space-Session",""),"user":{"id":"u1"},"currentOrg":{"id":self.server.org_id},
                              "idleExpiresAt":"2099-01-01T00:00:00Z","absoluteExpiresAt":"2099-01-02T00:00:00Z"})
         elif self.path == "/api/system/bootstrap/status":
             self.answer({"initialized": True, "requiresAdminSetup": False})
         elif self.headers.get("X-Aithru-Portal-Session") != "a"*43 or self.headers.get("Authorization"):
             self.send_error(401)
+        elif self.path == "/api/portal/transfer":
+            self.send_response(206)
+            self.send_header("Content-Range","bytes 2-5/6")
+            self.send_header("ETag",'"v1"')
+            self.end_headers()
+            assert self.headers["Range"] == "bytes=2-5"
+            assert self.headers["If-Range"] == '"v1"'
+            self.wfile.write(b"cdef")
+        elif self.path == "/api/portal/socket":
+            assert self.headers.get("Upgrade","").lower()=="websocket"
+            key = self.headers["Sec-WebSocket-Key"]+"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+            self.protocol_version = "HTTP/1.1"
+            self.send_response(101)
+            self.send_header("Connection","Upgrade")
+            self.send_header("Upgrade","websocket")
+            self.send_header("Sec-WebSocket-Accept",base64.b64encode(hashlib.sha1(key.encode()).digest()).decode())
+            self.end_headers()
+            self.wfile.write(b"\x81\x02ok")
+            self.wfile.flush()
+            self.close_connection = True
+            self.connection.settimeout(10)
+            try:
+                if self.rfile.read(1) == b"":
+                    self.server.socket_closed.set()
+            except ConnectionError:
+                self.server.socket_closed.set()
+        elif self.path == "/api/portal/stream":
+            self.send_response(200)
+            self.send_header("Content-Type","text/event-stream")
+            self.end_headers()
+            try:
+                for _ in range(300):
+                    self.wfile.write(b"data: running\n\n")
+                    self.wfile.flush()
+                    time.sleep(.05)
+            except OSError:
+                self.server.disconnected.set()
         elif self.path == "/api/me":
             self.answer({"id":"u1","displayName":"测试成员","currentOrgId":self.server.org_id,"sessionId":"s1"})
         elif self.path == "/api/portal/apps":
@@ -97,9 +140,11 @@ class Platform(BaseHTTPRequestHandler):
         else:
             self.send_error(404)
 
-    def answer(self, value, status=200):
+    def answer(self, value, status=200, retry=None):
         raw = json.dumps(value).encode()
         self.send_response(status)
+        if retry is not None:
+            self.send_header("Retry-After",str(retry))
         if self.path in ("/api/internal/gateway/sessions","/api/internal/gateway/sessions/restore"):
             self.send_header("X-Aithru-Session","a"*43)
             self.send_header("X-Aithru-Session-Expires-At","2099-01-01T00:00:00Z")
@@ -118,7 +163,7 @@ def suite():
         with socket.socket() as sock:
             sock.bind(("127.0.0.1",0))
             port = sock.getsockname()[1]
-        env = dict(os.environ, SPACE_DEV_DIR=str(tmp), SPACE_DEV_PORT=str(port))
+        env = dict(os.environ, GATEWAY_ALLOW_LOOPBACK_APPS="true", SPACE_DEV_DIR=str(tmp), SPACE_DEV_PORT=str(port))
         def launch(args,label,process_env=None):
             log = stack.enter_context((tmp/(label+".log")).open("ab"))
             proc = subprocess.Popen(args,env=process_env or env,cwd=ROOT,stdout=log,stderr=log)
@@ -156,9 +201,9 @@ def suite():
         def browser():
             return build_opener(ProxyHandler({}),HTTPSHandler(context=context),HTTPCookieProcessor(http.cookiejar.CookieJar()))
         admin,member=browser(),browser()
-        def req(client,path,data=None,want=200):
+        def req(client,path,data=None,want=200,retry=None):
             body=json.dumps(data).encode() if data is not None else None
-            request=Request(origin+path,data=body,headers={"Content-Type":"application/json"})
+            request=Request(origin+path,data=body,headers={"Content-Type":"application/json","Origin":origin})
             try:
                 response=client.open(request,timeout=8)
             except HTTPError as error:
@@ -166,6 +211,8 @@ def suite():
             with response:
                 raw=response.read()
                 assert response.status==want,(path,want,response.status,raw[:120] if response.status>=400 else '')
+                if retry is not None:
+                    assert response.headers.get("Retry-After")==str(retry), "lost retry delay"
                 if response.headers.get_content_type()=="application/json":
                     return json.loads(raw)
                 return raw
@@ -176,11 +223,12 @@ def suite():
         page = until(admin_page, seconds=180)
         assert b'name="Login" value="admin"' in page and b'name="Password" value="123456"' in page
         login_page = req(member, "/login")
-        assert b'123456' not in login_page and b'name="org"' in login_page
+        assert b'123456' not in login_page and b'id="invitation"' in login_page and b'name="org"' not in login_page
         req(member,"/api/admin/state",want=401)
         req(admin,"/api/admin/login",{"Login":"admin","Password":"123456"},204)
         def portal_request(client,path,body=None,source=None,want=200,bearer=None):
             headers = {"Origin":source} if source else {}
+            if body and source==origin: headers["X-Space-Generation"]=req(client,"/api/organizations")["generation"]
             if bearer: headers["Authorization"] = "Bearer "+bearer
             request = Request(origin+path, data=body, headers=headers)
             try:
@@ -204,6 +252,56 @@ def suite():
             portal_request(client,"/space/api/auth/session/restore",b"{}","https://other.invalid",403)
             restored = json.loads(portal_request(client,"/space/api/auth/session/restore",b"{}",origin))
             assert restored["user"]["id"] == "u1" and "accessToken" not in restored
+        def db_value(sql):
+            socket_dir=(tmp/"postgres/postmaster.pid").read_text().splitlines()[4]
+            return subprocess.check_output(["psql","-XAt","-v","ON_ERROR_STOP=1","-h",socket_dir,"-p","5432","-U","space_dev","-d","space_test","-c",sql],text=True).strip()
+        def login_member(client,org,want=204,temporary=False):
+            req(client,"/api/auth/start",{"Org":org},403)
+            code=uuid.uuid4().hex
+            digest=hashlib.sha256(code.encode()).hexdigest()
+            db_value(f"""INSERT INTO invitation(binding_id,version,digest,enabled,max_uses)
+             SELECT b.id,1,'{digest}',true,1 FROM gateway_binding b JOIN organization o ON o.id=b.org_id
+             WHERE o.org_code='{org}' AND b.state='active'
+             ON CONFLICT(binding_id) DO UPDATE SET digest='{digest}',version=invitation.version+1,used_count=0""")
+            req(client,"/api/organizations")
+            item=req(client,"/api/organizations/preview",{"code":code})
+            request = {"confirmation":item["confirmation"],"temporary":temporary}
+            req(client,"/api/organizations/recover",request,409)
+            req(client,"/api/organizations/confirm",request,204)
+            # Emulate an interrupted confirmation response before cookie delivery.
+            jar = next(h.cookiejar for h in client.handlers if hasattr(h, "cookiejar"))
+            for ck in list(jar):
+                if ck.name == "__Host-space-org-" + org:
+                    jar.clear(ck.domain,ck.path,ck.name)
+            req(client,"/api/organizations/recover",request,204)
+            req(client,"/api/organizations/confirm",request,204)
+            assert db_value(f"SELECT used_count FROM invitation WHERE digest='{digest}'") == "1"
+            assert req(client,"/api/organizations")["current"]==""
+            old=req(client,"/api/auth/start",{"org":org})
+            # Preserve the exact old request cookies as if the first tab had
+            # already constructed its request before a second tab started.
+            stale=browser()
+            stale_jar=next(h.cookiejar for h in stale.handlers if hasattr(h, "cookiejar"))
+            for ck in jar:
+                stale_jar.set_cookie(ck)
+            token=req(client,"/api/auth/start",{"org":org})
+            req(stale,"/api/auth/login",{"org":org,"attempt":old["attempt"],"Identifier":"00127","Password":"fixture-password"},401)
+            if want==204 and temporary:
+                locked=req(client,"/api/auth/login",{"org":org,"attempt":token["attempt"],
+                    "Identifier":"fixture-locked","Password":"fixture-password"},429,retry=17)
+                assert locked["error"]["code"]=="AITHRU_AUTH_LOGIN_LOCKED"
+            req(client,"/api/auth/login",{"org":org,"attempt":token["attempt"],"Identifier":"00127","Password":"fixture-password"},want)
+            if want==204:
+                # No member cookie on the delayed request. A committed slot
+                # still prevents creating a second login.
+                req(stale,"/api/auth/start",{"org":org},409)
+                # A delayed remove from before login has no member cookie.
+                # It must not invalidate the grant now in use.
+                req(stale,"/api/organizations/remove",{"org":org},409)
+                # Recovering the original confirmation after first login must
+                # not make a previously used grant "new" again.
+                req(client,"/api/organizations/recover",request,204)
+                assert not any(ck.name=="__Host-space-addition-"+org for ck in jar)
         def create_org(org,name=""):
             req(admin,"/api/admin/organizations",{"Org":org,"Name":name},204)
         def grant(org,gateway,purpose="activate",local="local-east",replaces=""):
@@ -298,13 +396,13 @@ def suite():
                 with local_client.open(lan + "/api/health") as response:
                     assert json.load(response) == {"gateway":"running"}
                 dev_member = browser()
-                req(dev_member, "/api/auth/start", {"Org": org}, 204)
-                req(dev_member, "/api/auth/login", {"Identifier":"00127", "Password":"fixture-password"}, 204)
+                login_member(dev_member,org,204)
                 profile = req(dev_member, "/api/auth/me")
                 cloud_org = next(o for o in state()["organizations"] if o["code"] == org)
                 assert profile["orgId"] == cloud_org["id"] and profile["name"] == cloud_org["name"]
                 assert profile["org"] == org and profile["apps"] == [{"appName":"云盘"}]
                 enter_portal(dev_member)
+                portal_request(dev_member,"/space/internal/cloud/status",want=404)
                 base = "/space/_apps/reports/"
                 asset = base + "assets/Report-ABcd1234.js"
                 with dev_member.open(origin + asset) as response:
@@ -377,9 +475,6 @@ def suite():
                 return False
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
             assert sorted(pool.map(compete,range(2)))==[False,True]
-        def db_value(sql):
-            socket_dir=(tmp/"postgres/postmaster.pid").read_text().splitlines()[4]
-            return subprocess.check_output(["psql","-XAt","-v","ON_ERROR_STOP=1","-h",socket_dir,"-p","5432","-U","space_dev","-d","space_test","-c",sql],text=True).strip()
         create_org("expired")
         expired=grant("expired","expired-gw")
         db_value("UPDATE registration_grant SET expires_at=now()-interval '1 second' WHERE binding_id=(SELECT id FROM gateway_binding WHERE gateway_identifier='expired-gw')")
@@ -426,11 +521,10 @@ def suite():
         assert recovered["ID"]==key["ID"] and len(active("east")["credentials"])==1
         stop(proc);proc,key2=gateway("east-original")
         assert key2["ID"]==key["ID"] and active("east")["id"]==bind
-        req(member,"/api/auth/start",{"Org":"east"},204)
-        req(member,"/api/auth/login",{"Identifier":"00127","Password":"fixture-password"},204)
+        login_member(member,"east",204)
         enter_portal(member)
         assert db_value("select count(*) from information_schema.columns where table_name='remote_session' and column_name='refresh_box'") == "0"
-        live_expiry = "select extract(epoch from expires_at)::bigint from remote_session where revoked_at is null and local_user_id='u1' order by expires_at desc limit 1"
+        live_expiry = "select extract(epoch from expires_at)::bigint from remote_session where revoked_at is null order by expires_at desc limit 1"
         initial_expiry = int(db_value(live_expiry))
         with member.open(Request(origin + "/space/api/me", headers={"Origin":origin,"X-Aithru-Activity":"interactive"})) as renewal:
             assert renewal.status == 200
@@ -444,8 +538,7 @@ def suite():
         _,west=gateway("west-gw",grant("west","west-gw",local="local-west"),org="west")
         assert west["ID"] in state()["online"].values() and key["ID"] in state()["online"].values()
         outsider=browser()
-        req(outsider,"/api/auth/start",{"Org":"west"},204)
-        req(outsider,"/api/auth/login",{"Identifier":"00127","Password":"fixture-password"},403)
+        login_member(outsider,"west",403)
         req(outsider,"/api/auth/me",want=401)
         sessions_url = "/api/admin/sessions?org=east"
         events_url = "/api/admin/events?org=east"
@@ -458,18 +551,48 @@ def suite():
         renamed = req(member, "/api/auth/me")
         assert renamed["orgId"] == me["orgId"] and renamed["name"] == "东区运营"
         (original,) = req(admin, sessions_url)
-        assert set(original) == {"id", "local_user_id", "expires_at"}
+        assert set(original) == {"id","grant_id","expires_at","added_at"}
         other = browser()
-        req(other, "/api/auth/start", {"OrgName": " 东区运营 "}, 204)
+        req(other, "/api/auth/start", {"OrgName": " 东区运营 "}, 400)
         create_org("east-namesake", "东区运营")
-        req(browser(), "/api/auth/start", {"OrgName": "东区运营"}, 409)
-        req(browser(), "/api/auth/start", {"Org": "east"}, 204)
-        req(other, "/api/auth/login", {"Identifier":"00127", "Password":"fixture-password"}, 204)
+        req(browser(), "/api/auth/start", {"OrgName": "东区运营"}, 400)
+        req(browser(), "/api/auth/start", {"Org": "east"}, 403)
+        login_member(other,"east")
         enter_portal(other)
         sid = next(row["id"] for row in req(admin, sessions_url) if row["id"] != original["id"])
         revoke = {"Org":"east", "Action":"revoke-session", "ID":sid}
         req(admin, "/api/admin/change", {**revoke, "Org":"west"}, 403)
-        req(admin, "/api/admin/change", revoke, 204)
+        upstream.socket_closed = threading.Event()
+        # Real TLS upgrade through Cloud and the authenticated Gateway. The
+        # generation travels as a query parameter and must not reach Platform.
+        path = "/space/api/portal/socket?__space_generation="+sid
+        request = Request(origin+path)
+        jar = next(h.cookiejar for h in other.handlers if hasattr(h,"cookiejar"))
+        jar.add_cookie_header(request)
+        conn = stack.enter_context(context.wrap_socket(socket.create_connection(("127.0.0.1",port),timeout=6),server_hostname="localhost"))
+        ws_key = base64.b64encode(os.urandom(16)).decode()
+        conn.sendall((f"GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: {origin}\r\n"
+                      "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+                      f"Sec-WebSocket-Key: {ws_key}\r\nCookie: {request.get_header('Cookie')}\r\n\r\n").encode())
+        ws = stack.enter_context(conn.makefile("rb"))
+        status = ws.readline()
+        assert b" 101 " in status, status
+        while ws.readline() not in (b"\r\n",b""): pass
+        assert ws.read(4)==b"\x81\x02ok"
+        upstream.disconnected = threading.Event()
+        with other.open(origin + "/space/api/portal/stream",timeout=6) as stream:
+            assert stream.readline() == b"data: running\n"
+            start = time.monotonic()
+            req(admin, "/api/admin/change", revoke, 204)
+            assert upstream.disconnected.wait(5), "revoked upstream still active"
+            assert upstream.socket_closed.wait(max(0,5-(time.monotonic()-start))), "revoked WebSocket still active"
+            assert not ws.read(1)
+            elapsed=time.monotonic()-start
+            assert elapsed<5,elapsed
+        with member.open(Request(origin+"/space/api/portal/transfer", headers={"Range":"bytes=2-5","If-Range":'"v1"'}),timeout=5) as download:
+            assert download.status==206 and download.headers["Content-Range"]=="bytes 2-5/6"
+            assert download.headers["ETag"]=='"v1"' and download.read()==b"cdef"
+        print(f"PASS revoked SSE and WebSocket released in {elapsed:.2f}s, other session retained range and ETag")
         assert req(admin, sessions_url) == [original]
         req(other, "/api/auth/me", want=401)
         portal_request(other, "/assets/portal.js?v=123", want=401)
@@ -530,13 +653,32 @@ def suite():
         req(member,"/api/auth/me",want=401)
         portal_request(member,"/assets/portal.js?v=123",want=401)
         req(browser(),"/api/gateway/verify",{"ID":new["ID"],"Secret":new["Secret"]},403)
+        # A retired member cookie must not block a login under the replacement.
+        assert db_value(f"SELECT count(*) FROM remote_session WHERE binding_id='{bind}' AND revoked_at IS NULL")=="0"
+        login_member(member,"east")
+        # Generic permission failures preserve login. Definitive membership failures clear it.
+        upstream.restore_failure="AITHRU_PERMISSION_DENIED"
+        portal_request(member,"/space/api/auth/session/restore",b"{}",origin,403)
+        assert req(member,"/api/organizations")["current"]=="east"
+        upstream.restore_failure="AITHRU_AUTH_USER_DISABLED"
+        portal_request(member,"/space/api/auth/session/restore",b"{}",origin,401)
+        assert not req(member,"/api/organizations")["current"]
+        upstream.restore_failure=None
+        temporary = browser()
+        login_member(temporary,"east",temporary=True)
         req(admin,"/api/admin/change",{"Org":"east","Action":"revoke-credential","ID":newer["ID"]},204)
         until(lambda:newer["ID"] not in state()["online"].values())
         until(lambda:next_proc.poll() is not None)
+        logout = json.loads(portal_request(temporary,"/space/api/auth/session/logout",b"{}",origin))
+        assert logout["localConfirmed"] is False
+        ended=req(temporary,"/api/organizations")
+        assert not ended["current"] and not ended["organizations"]
+        req(temporary,"/api/organizations/remove",{"org":"east"},204)
+        print("PASS offline logout clears temporary authorization and session")
         assert any(e["action"]=="revoke-credential" for e in state()["events"])
         assert active("north")["gateway"]=="north-gw"
         req(admin,"/api/admin/change",{"Org":"east","Action":"disable"},204)
-        req(member,"/api/auth/start",{"Org":"east"},503)
+        req(member,"/api/auth/start",{"Org":"east"},403)
         req(admin,"/api/admin/change",{"Org":"east","Action":"enable"},204)
         req(member,"/api/auth/me",want=401)
         print("PASS rotation, atomic replacement, stale user session rejection, live tunnel revocation and audit")
@@ -553,4 +695,8 @@ def suite():
 
 
 if __name__ == "__main__":
+    # A background shell job may inherit SIG_IGN. The child shell then
+    # cannot install its Ctrl-C trap, even when signalled explicitly.
+    if signal.getsignal(signal.SIGINT) == signal.SIG_IGN:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
     suite()

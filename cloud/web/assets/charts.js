@@ -6,10 +6,10 @@ function mkSVG(tag, attrs) {
 }
 export function lineChart(box, on, off, labels, aria) {
   box.innerHTML = "";
-  const W = 640,
-    H = 230,
+  const W = Math.max(340, box.clientWidth || 1000),
+    H = 150,
     L = 36,
-    R = 12,
+    R = 22,
     T = 14,
     B = 28;
   const iw = W - L - R,
@@ -35,9 +35,13 @@ export function lineChart(box, on, off, labels, aria) {
     t.textContent = v;
     svg.appendChild(t);
   });
-  const step = Math.max(1, Math.ceil(labels.length / 7));
+  const step = Math.ceil((labels.length - 1) / (W < 500 ? 4 : 6));
   labels.forEach((lb, i) => {
-    if (i % step !== 0 && i !== labels.length - 1) return;
+    if (
+      i !== labels.length - 1 &&
+      (i % step !== 0 || X(labels.length - 1) - X(i) < 42)
+    )
+      return;
     const t = mkSVG("text", { x: X(i), y: H - 8, "text-anchor": "middle" });
     t.textContent = lb;
     svg.appendChild(t);
