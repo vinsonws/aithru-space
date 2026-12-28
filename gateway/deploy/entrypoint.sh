@@ -17,13 +17,9 @@ if [ -n "${GATEWAY_LAN_HOST:-}" ]; then
   if [ "$port" = 80 ]; then set -- "$@" -site "$GATEWAY_LAN_HOST=platform"; fi
 fi
 
-if [ -n "${GATEWAY_CLOUD_ORG:-}${GATEWAY_CLOUD_ID:-}" ]; then
-  : "${GATEWAY_CLOUD_ORG:?set the registered Cloud organization}"
-  : "${GATEWAY_CLOUD_ID:?set the approved Gateway identifier}"
+if [ -n "${GATEWAY_CLOUD_URL:-}" ]; then
   state=${GATEWAY_STATE_DIR:-/var/lib/aithru-gateway}
-  wss=${GATEWAY_CLOUD_WSS:-space.ailink.work:443}
-  set -- "$@" -wss "$wss" -cloud-url "${GATEWAY_CLOUD_URL:-https://${wss%:443}}" \
-    -org "$GATEWAY_CLOUD_ORG" -gateway-id "$GATEWAY_CLOUD_ID" -identity-file "$state/identity.json"
+  set -- "$@" -cloud-url "$GATEWAY_CLOUD_URL" -identity-file "$state/identity.json"
   if [ -n "$cancel" ]; then set -- "$@" -cancel-rotation "$cancel"; fi
   if [ -n "${GATEWAY_CLOUD_QUIC:-}" ]; then set -- "$@" -quic "$GATEWAY_CLOUD_QUIC"; fi
   if [ -n "${GATEWAY_CLOUD_TCP:-}" ]; then set -- "$@" -tcp "$GATEWAY_CLOUD_TCP"; fi

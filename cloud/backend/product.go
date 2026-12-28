@@ -140,6 +140,17 @@ func (c *cloud) mountProduct(top *http.ServeMux) {
 	assets, _ := fs.Sub(web.Files, "assets")
 	mux.Handle("GET /static/space/", http.StripPrefix("/static/space/", http.FileServer(http.FS(assets))))
 	loginpage.Mount(mux, true)
+	// Readiness is local to this Cloud instance. No organization needs to
+	// have registered a Gateway yet.
+	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if ready, err := c.db.HasAdmin(ctx); err != nil || !ready {
+			failure(w, http.StatusServiceUnavailable, "UNAVAILABLE", "服务暂不可用")
+			return
+		}
+		jsonOut(w, map[string]string{"cloud": "ready"})
+	})
 	for _, page := range []string{"/{$}", "/admin/login", "/admin/{$}", "/admin/orgs/{org}"} {
 		mux.HandleFunc("GET "+page, func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/admin/" || r.PathValue("org") != "" {
@@ -177,23 +188,46 @@ func (c *cloud) mountProduct(top *http.ServeMux) {
 		})
 	}
 	mux.HandleFunc("GET /workspace", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/space/apps", http.StatusSeeOther) })
+	mux.HandleFunc("POST /api/gateway/registration/preview", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		var v struct{ Code string }
+		if decode(r, &v) != nil {
+			failure(w, 400, "INVALID_REQUEST", "invalid registration")
+			return
+		}
+		target, err := c.db.Preview(r.Context(), v.Code)
+		if errors.Is(err, sql.ErrNoRows) {
+			failure(w, 403, "ACCESS_DENIED", "registration rejected")
+			return
+		}
+		if err != nil {
+			appError(w, err)
+			return
+		}
+		jsonOut(w, target)
+	})
 	mux.HandleFunc("POST /api/gateway/register", func(w http.ResponseWriter, r *http.Request) {
 		var e credential.Enrollment
 		if decode(r, &e) != nil {
 			failure(w, 400, "INVALID_REQUEST", "invalid registration")
 			return
 		}
-		if err := c.db.Redeem(r.Context(), e); err != nil {
+		registration, err := c.db.Redeem(r.Context(), e)
+		if err != nil {
 			var pg *pq.Error
 			if errors.Is(err, sql.ErrNoRows) || errors.Is(err, access.ErrDenied) || errors.Is(err, access.ErrConflict) || (errors.As(err, &pg) && (pg.Code.Class() == "23" || pg.Code.Class() == "22")) {
+				c.db.NoteRejection(r.Context(), e.Code)
 				failure(w, 403, "ACCESS_DENIED", "registration rejected")
 			} else {
 				appError(w, err)
 			}
 			return
 		}
-		c.prune(context.WithoutCancel(r.Context()))
-		w.WriteHeader(204)
+		if registration.RetiredBinding != "" {
+			c.interruptBinding(registration.RetiredBinding)
+			c.prune(context.WithoutCancel(r.Context()))
+		}
+		jsonOut(w, registration.Registration)
 	})
 	mux.HandleFunc("POST /api/gateway/rotation", func(w http.ResponseWriter, r *http.Request) {
 		var input credential.RotationCheck
@@ -214,11 +248,15 @@ func (c *cloud) mountProduct(top *http.ServeMux) {
 			failure(w, 400, "INVALID_REQUEST", "invalid identity")
 			return
 		}
-		if _, err := c.db.Authenticate(r.Context(), e.ID, e.Secret); err != nil {
+		identity, err := c.db.Authenticate(r.Context(), e.ID, e.Secret)
+		if errors.Is(err, access.ErrPaused) {
+			err = access.ErrDenied
+		}
+		if err != nil {
 			appError(w, err)
 			return
 		}
-		w.WriteHeader(204)
+		jsonOut(w, credential.Registration{Org: identity.Org, Binding: identity.Binding, CredentialID: identity.Credential})
 	})
 	mux.HandleFunc("POST /api/demo", c.requestDemo)
 	mux.HandleFunc("POST /api/admin/login", c.adminLogin)
@@ -310,7 +348,11 @@ func (c *cloud) mountProduct(top *http.ServeMux) {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
 		if r.Method != "GET" && r.Method != "HEAD" {
-			if !strings.HasPrefix(r.URL.Path, "/api/gateway/") {
+			if strings.HasPrefix(r.URL.Path, "/api/gateway/") {
+				if throttle(w, r, "device-registration", "") {
+					return
+				}
+			} else {
 				origin := r.Header.Get("Origin")
 				u, err := url.Parse(origin)
 				if err != nil || !samePublicOrigin(u, c.publicURL) {
@@ -364,10 +406,11 @@ func (c *cloud) adminState(w http.ResponseWriter, r *http.Request) {
 	const query = `SELECT coalesce(json_agg(row_to_json(x) ORDER BY x.code),'[]') FROM (
  SELECT o.id,o.org_code code,o.display_name name,o.enabled,
  counts.sessions,(SELECT count(*) FROM browser_grant g JOIN gateway_binding b ON b.id=g.binding_id WHERE b.org_id=o.id AND b.state='active' AND g.revoked_at IS NULL) grants,coalesce((SELECT json_agg(row_to_json(y) ORDER BY y.state,y.created_at DESC,y.id) FROM (
- SELECT b.id,b.state,b.gateway_identifier gateway,b.local_org_id local_org,b.created_at,b.activated_at,b.retired_at,
+ SELECT b.id,b.state,b.created_at,b.activated_at,b.retired_at,
  (SELECT max(occurred_at) FROM audit_event WHERE action='gateway.online' AND binding_id=b.id) last_online,
  (SELECT action FROM audit_event WHERE action IN ('gateway.online','gateway.disconnected') AND binding_id=b.id ORDER BY occurred_at DESC LIMIT 1) last_connection_event,
  coalesce((SELECT json_agg(k.id) FROM gateway_credential k WHERE k.binding_id=b.id AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())),'[]') credentials,
+ (SELECT max(g.last_rejected_at) FROM registration_grant g WHERE g.binding_id=b.id AND g.used_at IS NULL AND g.revoked_at IS NULL AND g.expires_at>now()) last_rejected,
  coalesce((SELECT json_agg(g.id) FROM registration_grant g WHERE g.binding_id=b.id AND used_at IS NULL AND revoked_at IS NULL AND expires_at>now()),'[]') grants
  FROM gateway_binding b WHERE b.org_id=o.id AND (b.state<>'retired' OR $1<>'') ) y),'[]') bindings FROM organization o
  LEFT JOIN LATERAL (SELECT count(*) sessions

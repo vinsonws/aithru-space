@@ -42,3 +42,6 @@ coverage/
 
 # Persistent Gateway identity and one-time grant
 /gateway/deploy/compose/state/
+
+# Local Cloud certificate and private key
+/cloud/deploy/compose/tls/

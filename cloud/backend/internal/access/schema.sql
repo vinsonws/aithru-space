@@ -6,20 +6,20 @@ CREATE TABLE organization (
 );
 CREATE TABLE gateway_binding (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), org_id uuid NOT NULL REFERENCES organization,
- gateway_identifier text NOT NULL, local_org_id text NOT NULL, state text NOT NULL CHECK(state IN ('pending','active','retired')),
+ state text NOT NULL CHECK(state IN ('pending','active','retired')),
  replaces_id uuid, created_at timestamptz NOT NULL DEFAULT now(), activated_at timestamptz, retired_at timestamptz,
  UNIQUE(org_id,id), FOREIGN KEY(org_id,replaces_id) REFERENCES gateway_binding(org_id,id)
 );
 CREATE UNIQUE INDEX one_active_exit ON gateway_binding(org_id) WHERE state='active';
 CREATE UNIQUE INDEX one_pending_exit ON gateway_binding(org_id) WHERE state='pending';
-CREATE UNIQUE INDEX enrolled_identifier ON gateway_binding(gateway_identifier) WHERE state IN ('active','pending');
+
 CREATE TABLE cloud_admin (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), login_name text UNIQUE NOT NULL, password_hash text NOT NULL, enabled boolean NOT NULL DEFAULT true
 );
 CREATE TABLE registration_grant (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), binding_id uuid NOT NULL REFERENCES gateway_binding, issued_by uuid NOT NULL REFERENCES cloud_admin,
  purpose text NOT NULL CHECK(purpose IN ('activate','rotate')), code_digest bytea UNIQUE NOT NULL CHECK(octet_length(code_digest)=32),
- expires_at timestamptz NOT NULL, used_at timestamptz, revoked_at timestamptz
+ expires_at timestamptz NOT NULL, used_at timestamptz, revoked_at timestamptz, last_rejected_at timestamptz
 );
 CREATE INDEX grant_binding ON registration_grant(binding_id);
 CREATE TABLE gateway_credential (
@@ -83,4 +83,14 @@ CREATE TABLE login_slot (
 );
 CREATE INDEX slot_expiry ON login_slot(expires_at);
 CREATE INDEX confirmation_browser ON add_confirmation(browser,binding_id);
-INSERT INTO space_schema_version VALUES(7);
+
+CREATE TABLE demo_request (
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+ email varchar(254) NOT NULL,
+ name varchar(80) NOT NULL,
+ topic varchar(1000) NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE space_schema_version (version integer PRIMARY KEY);
+INSERT INTO space_schema_version VALUES (1);

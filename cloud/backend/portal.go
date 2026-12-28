@@ -131,12 +131,12 @@ func (c *cloud) portal(w http.ResponseWriter, r *http.Request) {
 	}
 	token := cookie(r, "member")
 	type portalBinding struct {
-		id, org, ref, grant, code string
-		temporary                 bool
+		id, ref, grant, code string
+		temporary            bool
 	}
 	resolveBinding := func(ctx context.Context) (portalBinding, error) {
 		var target portalBinding
-		err := c.db.QueryRowContext(ctx, "SELECT b.id, b.local_org_id, s.id,s.grant_id,o.org_code,s.temporary"+activeMember, credential.Digest(token)).Scan(&target.id, &target.org, &target.ref, &target.grant, &target.code, &target.temporary)
+		err := c.db.QueryRowContext(ctx, "SELECT b.id, s.id,s.grant_id,o.org_code,s.temporary"+activeMember, credential.Digest(token)).Scan(&target.id, &target.ref, &target.grant, &target.code, &target.temporary)
 		return target, err
 	}
 	target, err := resolveBinding(r.Context())
@@ -177,7 +177,7 @@ func (c *cloud) portal(w http.ResponseWriter, r *http.Request) {
 			failure(w, 405, "METHOD_NOT_ALLOWED", "method not allowed")
 			return
 		}
-		if data, _, ok := c.boundPortalSession(w, r, a, token, r.URL.Path); ok {
+		if data, _, ok := c.boundPortalSession(w, r, a, token, r.URL.Path, false); ok {
 			jsonOut(w, data)
 		}
 		return
@@ -192,7 +192,7 @@ func (c *cloud) portal(w http.ResponseWriter, r *http.Request) {
 	}
 	{
 		ctx, cancel := context.WithCancel(r.Context())
-		defer c.track(target.ref, target.grant, target.code, cancel)()
+		defer c.track(target.ref, target.grant, target.code, binding, cancel)()
 		if current, e := resolveBinding(ctx); e != nil || current != target {
 			failure(w, 401, "SESSION_CHANGED", "登录已切换")
 			return
@@ -236,12 +236,12 @@ func (c *cloud) portal(w http.ResponseWriter, r *http.Request) {
 		}
 		p.Out.Header.Del("Cookie")
 		p.Out.Header.Del("X-Space-Member-Id")
+		p.Out.Header.Del("X-Space-Profile")
 		p.Out.Header.Del("X-Space-Local-Org-Id")
 		// The portal only relays a Gateway session bound to this validated Space member login.
 		p.Out.AddCookie(&http.Cookie{Name: "AITHRU_GATEWAY", Value: handle})
 		p.Out.Header.Set("X-Space-Session", target.ref)
 		p.Out.Header.Set("X-Space-Binding", binding)
-		p.Out.Header.Set("X-Space-Local-Org-Id", target.org)
 		for _, ck := range cookies {
 			if !reservedCookie(ck.Name) {
 				p.Out.AddCookie(ck)
@@ -301,12 +301,12 @@ func reservedCookie(name string) bool {
 }
 
 // Restore the same Gateway login. This operation never extends the Cloud deadline.
-func (c *cloud) boundPortalSession(w http.ResponseWriter, r *http.Request, a *activeSession, token, path string) (map[string]json.RawMessage, platformSession, bool) {
+func (c *cloud) boundPortalSession(w http.ResponseWriter, r *http.Request, a *activeSession, token, path string, summary bool) (map[string]json.RawMessage, platformSession, bool) {
 	var session platformSession
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	var org, binding, sid string
-	err := c.db.QueryRowContext(ctx, "SELECT b.local_org_id,b.id,s.id"+activeMember, credential.Digest(token)).Scan(&org, &binding, &sid)
+	var binding, sid string
+	err := c.db.QueryRowContext(ctx, "SELECT b.id,s.id"+activeMember, credential.Digest(token)).Scan(&binding, &sid)
 	if err != nil {
 		appError(w, err)
 		return nil, session, false
@@ -326,9 +326,11 @@ func (c *cloud) boundPortalSession(w http.ResponseWriter, r *http.Request, a *ac
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Request-ID", r.Header.Get("X-Request-ID"))
+	if summary {
+		req.Header.Set("X-Space-Profile", "summary")
+	}
 	req.Header.Set("X-Space-Session", sid)
 	req.Header.Set("X-Space-Binding", binding)
-	req.Header.Set("X-Space-Local-Org-Id", org)
 	req.AddCookie(&http.Cookie{Name: "AITHRU_GATEWAY", Value: handle})
 	resp, err := a.transport.RoundTrip(req)
 	if err != nil {
@@ -360,9 +362,9 @@ func (c *cloud) boundPortalSession(w http.ResponseWriter, r *http.Request, a *ac
 		failure(w, 502, "INVALID_SESSION_RESPONSE", "无效的本地会话响应")
 		return nil, session, false
 	}
-	if json.Unmarshal(data["user"], &session.User) != nil || json.Unmarshal(data["currentOrg"], &session.CurrentOrg) != nil ||
+	if json.Unmarshal(data["user"], &session.User) != nil ||
 		json.Unmarshal(data["publicRef"], &session.PublicRef) != nil ||
-		session.CurrentOrg.ID != org || session.PublicRef != sid || binding != a.identity.Binding {
+		session.PublicRef != sid || binding != a.identity.Binding {
 		if !c.invalidateMember(w, r, token, sid) {
 			return nil, session, false
 		}

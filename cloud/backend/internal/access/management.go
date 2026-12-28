@@ -17,8 +17,8 @@ import (
 func (s *Store) Manage(ctx context.Context, i Identity, m tunnel.Command) ([]byte, error) {
 	var out []byte
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
-		var local string
-		if err := tx.QueryRowContext(ctx, "SELECT b.local_org_id"+liveCredential+" AND k.id=$1 AND b.id=$2 FOR UPDATE OF o", i.Credential, i.Binding).Scan(&local); err != nil {
+		var active string
+		if err := tx.QueryRowContext(ctx, "SELECT b.id"+liveCredential+" AND k.id=$1 AND b.id=$2 FOR UPDATE OF o", i.Credential, i.Binding).Scan(&active); err != nil {
 			return err
 		}
 		id := m.Operation
@@ -40,7 +40,7 @@ func (s *Store) Manage(ctx context.Context, i Identity, m tunnel.Command) ([]byt
 			out, err = json.Marshal(result)
 			return err
 		}
-		if m.Binding != i.Binding || local != m.LocalOrg || !m.Valid() {
+		if m.Binding != i.Binding || !m.Valid() {
 			return reply("denied", nil)
 		}
 		b := i.Binding
@@ -67,7 +67,7 @@ func (s *Store) Manage(ctx context.Context, i Identity, m tunnel.Command) ([]byt
 			// A changed route is not evidence of retirement. Only attest to
 			// predecessors from this Cloud organization AND local company.
 			rows, err := tx.QueryContext(ctx, `SELECT old.id FROM gateway_binding old
-				JOIN gateway_binding active ON active.org_id=old.org_id AND active.local_org_id=old.local_org_id
+				JOIN gateway_binding active ON active.org_id=old.org_id
 				WHERE active.id=$1 AND old.state='retired' AND old.activated_at IS NOT NULL
 				ORDER BY old.retired_at DESC,old.id LIMIT $2 OFFSET $3`, b, retirementPage+1, m.Payload.Offset)
 			if err != nil {

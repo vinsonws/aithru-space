@@ -8,6 +8,8 @@ Usage: ./gateway/scripts/run.sh dev [gateway flags] [name=http(s)://upstream ...
   up     Build the release image and start Gateway with Docker Compose.
   down   Stop the Gateway Compose deployment.
   Setup: copy gateway/deploy/compose/.env.example to .env in the same directory.
+  To enroll, set GATEWAY_CLOUD_URL to an HTTPS origin. Put the one-time code
+  in state/registration-code (0600) and keep state/ for future starts.
   GATEWAY_COMPOSE_ENV_FILE selects another environment file.
 
 Development:
@@ -18,9 +20,8 @@ Development:
   Gateway home: http://<Gateway-IP>/
   Gateway login: http://<Gateway-IP>/space/login
   SPACE_GATEWAY_DEV_PORT overrides the port.
-  Default Cloud login code: devorg. New outlets use the Cloud organization UUID.
+  Cloud code defaults to the local Platform slug, or devorg without a workspace.
   Gateway login: ./gateway/scripts/run.sh dev -org east platform=http://127.0.0.1:18080
-  If Platform uses a separate internal organization ID, add -local-org <platform-org-id>.
   Example: ./gateway/scripts/run.sh dev -site echo.localhost=echo echo=http://127.0.0.1:8080
 HELP
 }
@@ -55,7 +56,7 @@ case ${1:-dev} in
     compose config --quiet
     compose up --build -d --force-recreate --wait --wait-timeout 60
     compose ps
-    echo "Gateway health check passed."
+    echo "Gateway LAN health check passed. Check Cloud organization status separately for tunnel availability."
     exit ;;
 
   dev) if [ "$#" -gt 0 ]; then shift; fi ;;

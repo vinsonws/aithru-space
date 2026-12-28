@@ -72,32 +72,24 @@ function showGrant(org, binding, purpose) {
   one("#grant-result").hidden = true;
   one("#admin-code").textContent = "";
   one("#grant-error").textContent = "";
-  const options = org
-    ? [org]
-    : state.organizations.filter((item) => item.enabled);
-  const field = form.elements.Org;
-  field.replaceChildren(
-    ...options.map(
-      (item) => new Option(item.name + " · " + item.code, item.code),
-    ),
-  );
-  function selectOrg() {
-    const item = options[field.selectedIndex];
-    const exit = org
-      ? binding
-      : item.bindings.find((b) => b.state === "active");
-    form.elements.Gateway.value = purpose === "rotate" ? exit.gateway : "";
-    form.elements.LocalOrg.value = exit?.local_org || item.id;
-    form.elements.ReplacesID.value =
-      purpose === "activate" ? exit?.id || "" : "";
-  }
-  field.onchange = selectOrg;
-  selectOrg();
+  const rotating = purpose === "rotate";
+  const pending = org.bindings.find((b) => b.state === "pending");
+  form.elements.Org.value = org.code;
+  form.elements.ReplacesID.value = binding?.id || "";
   form.elements.Purpose.value = purpose;
-  form.elements.Gateway.readOnly = purpose === "rotate";
-  form.elements.LocalOrg.readOnly = purpose === "rotate";
-  one("#grant-title").textContent =
-    purpose === "rotate" ? "轮换出口凭证" : "创建接入入口";
+  one("#grant-org").textContent = org.name + " · " + org.code;
+  one("#grant-title").textContent = rotating
+    ? "轮换 Gateway 凭证"
+    : binding ? "重新注册 Gateway" : "生成 Gateway 注册码";
+  const hint = rotating
+    ? "请在原设备上使用轮换码，保留身份目录。轮换不会更改组织绑定。"
+    : binding
+      ? "新设备注册成功后，旧设备将断开，原邀请、浏览器授权和公网会话失效。成员需要重新添加组织并登录。"
+      : "Gateway 会自动识别内网组织。标识不一致时，请在内网 Platform 的“公网访问”页面确认接入。";
+  const prior = rotating ? binding : pending;
+  one("#grant-hint").textContent = hint +
+    (prior?.grants.length ? " 生成新码会立即作废上一次未使用的码。" : "");
+  one("#issue-code").textContent = rotating ? "生成轮换码" : "确认生成注册码";
   dialog.showModal();
 }
 const orgDialog = one("#organization-dialog");
@@ -113,7 +105,7 @@ function editOrganization(org) {
   one("#organization-error").textContent = "";
   orgDialog.showModal();
 }
-one("#issue").onclick = () => showGrant(null, null, "activate");
+
 one("#create").onclick = () => editOrganization();
 one("#cancel-organization").onclick = () => orgDialog.close();
 submit("#organization-form", async (body) => {
@@ -136,15 +128,34 @@ submit("#organization-form", async (body) => {
 one("#cancel").onclick = () => dialog.close();
 one("#done").onclick = () => dialog.close();
 dialog.onclose = () => (one("#admin-code").textContent = "");
+one("#copy-code").onclick = async (event) => {
+  const control = event.currentTarget;
+  try {
+    await navigator.clipboard.writeText(one("#admin-code").textContent);
+    control.textContent = "已复制";
+  } catch {
+    one("#grant-error").textContent = "请手动选中并复制注册码。";
+  }
+};
+dialog.oncancel = (event) => {
+  if (one("#cancel").disabled) event.preventDefault();
+};
 submit("#grant-form", async (body) => {
+  one("#cancel").disabled = true;
   try {
     const result = await api("/api/admin/grants", body);
     one("#grant-form").hidden = true;
     one("#grant-result").hidden = false;
+    one("#issued-title").textContent = body.Purpose === "rotate" ? "已生成轮换码" : "已生成 Gateway 注册码";
+    one("#issued-org").textContent = one("#grant-org").textContent;
+    one("#cloud-origin").textContent = location.origin;
+    one("#copy-code").textContent = "复制注册码";
     one("#admin-code").textContent = result.code;
     await loadState();
   } catch (e) {
     one("#grant-error").textContent = e.message;
+  } finally {
+    one("#cancel").disabled = false;
   }
 });
 function button(label, action) {
@@ -165,7 +176,7 @@ async function orgDetail(org, reopenSessions) {
   const meta = element("div", null, "detail-meta");
   for (const [label, value] of [
     ["组织 ID", org.id],
-    ["登录标识", org.code],
+    ["组织标识", org.code],
     ["状态", org.enabled ? "启用" : "已停用"],
     ["公网会话", metrics.sessions],
   ]) {
@@ -278,18 +289,12 @@ async function orgDetail(org, reopenSessions) {
     }
   }
   tools.append(button("查看公网会话", showSessions));
-  if (org.enabled)
-    tools.append(
-      button("创建接入入口", () =>
-        showGrant(
-          org,
-          org.bindings.find((b) => b.state === "active"),
-          "activate",
-        ),
-      ),
-    );
   if (org.enabled) {
-    const create = tools.lastElementChild;
+    const active = org.bindings.find((b) => b.state === "active");
+    const create = button(
+      active ? "重新注册 Gateway" : "生成 Gateway 注册码",
+      () => showGrant(org, active, "activate"),
+    );
     create.id = "new-binding";
     one("#panel-orgs .panel-tools").append(create);
   }
@@ -301,7 +306,7 @@ async function orgDetail(org, reopenSessions) {
   );
   const tabs = element("nav", null, "org-tabs");
   tabs.append(
-    button("接入出口", () =>
+    button("Gateway 状态", () =>
       panel
         .querySelector(".detail, .empty")
         ?.scrollIntoView({ block: "center" }),
@@ -311,13 +316,15 @@ async function orgDetail(org, reopenSessions) {
   );
   panel.append(tabs);
   if (!org.bindings.length)
-    panel.append(element("p", "该组织尚无接入入口。", "empty"));
+    panel.append(element("p", "尚未注册 Gateway。请生成注册码，在内网 Gateway 上完成接入。", "empty"));
   for (const b of org.bindings) {
     const section = element("section", null, "detail");
     panel.append(section);
     const status = bindingStatus(b);
     const header = element("header", null, "binding-head");
-    header.append(element("h3", b.gateway), badge(status));
+    const title = b.state === "active" ? "当前 Gateway" :
+      b.state === "pending" ? "待激活的注册" : "历史注册";
+    header.append(element("h3", title), badge(status));
     section.append(header);
     const counts = metrics.bindings[b.id];
     const facts = element("div", null, "detail-meta");
@@ -331,7 +338,7 @@ async function orgDetail(org, reopenSessions) {
       facts.append(field);
     }
     const info = element("details", null, "binding-info");
-    info.append(element("summary", "本地组织 " + b.local_org));
+    info.append(element("summary", "绑定时间记录"));
     for (const [label, date] of [
       ["创建", b.created_at],
       ["启用", b.activated_at],
@@ -344,7 +351,7 @@ async function orgDetail(org, reopenSessions) {
     }
     section.append(facts, info);
     header.append(
-      button("查看入口记录", () => {
+      button("查看接入记录", () => {
         one("#log-binding").value = b.id;
         showPanel("records");
       }),
@@ -356,10 +363,15 @@ async function orgDetail(org, reopenSessions) {
       org.enabled &&
       b.last_connection_event === "gateway.disconnected"
     )
-      section.append(element("p", "最近连接已中断，等待 Gateway 重连。"));
-    if (org.enabled && b.state === "active")
+      section.append(element("p", "最近连接已中断，请查看 Gateway 本地诊断。"));
+    if (b.last_rejected)
+      section.append(element("p", "最近一次兑换被拒 · " + recent(b.last_rejected) +
+        "。请核对注册码用途和 Gateway 身份目录。"));
+    if (org.enabled && b.state === "active" && !b.credentials.length)
+      section.append(element("p", "没有有效的设备凭证，请重新注册 Gateway。"));
+    if (org.enabled && b.state === "active" && b.credentials.length)
       header.append(
-        button("轮换或补发凭证", () => showGrant(org, b, "rotate")),
+        button("轮换凭证", () => showGrant(org, b, "rotate")),
       );
     for (const id of b.credentials) {
       const row = element("div", null, "record");
@@ -418,7 +430,7 @@ function orgStatus(org) {
   const binding =
     org.bindings.find((b) => b.state === "active") ||
     org.bindings.find((b) => b.state === "pending");
-  return binding ? bindingStatus(binding) : "尚无入口";
+  return binding ? bindingStatus(binding) : "未注册";
 }
 function renderOrganizations() {
   if (!state) return;
@@ -428,7 +440,7 @@ function renderOrganizations() {
   const matches = state.organizations.filter(
     (org) =>
       (!status || orgStatus(org) === status) &&
-      [org.name, org.code, org.id, ...org.bindings.map((b) => b.gateway)].some(
+      [org.name, org.code, org.id].some(
         (value) => value.toLowerCase().includes(query),
       ),
   );
@@ -467,7 +479,7 @@ function renderOrganizations() {
     row.append(
       lead,
       id,
-      element("span", org.bindings.length, "org-cell"),
+      element("span", status, "org-cell"),
       element("span", org.sessions, "org-cell"),
       element("span", "›", "org-chev"),
     );
@@ -503,7 +515,7 @@ function renderAttention(orgs) {
     row.href = orgPath(org.code);
     row.append(
       element("span", org.name),
-      element("span", b?.gateway || "—"),
+      element("span", org.code),
       badge(status),
       element("time", recent(b?.last_online)),
       element("span", "查看详情　›"),
@@ -521,7 +533,7 @@ function renderMetrics() {
     ["离线", "ro", "rose"],
     ["已停用", "mu", "muted"],
     ["注册码失效", "mu", "muted"],
-    ["尚无入口", "mu", "muted"],
+    ["未注册", "mu", "muted"],
   ].map(([label, key, color]) => ({
     label,
     cls: "don-" + key,
@@ -537,7 +549,7 @@ function renderMetrics() {
     });
   const cards = [
     ["在线组织", categories[0].v + " / " + orgs.length],
-    ["出口在线", Object.keys(state.online).length],
+    ["Gateway 在线", Object.keys(state.online).length],
     ["有效浏览器授权", orgs.reduce((n, o) => n + o.grants, 0)],
     ["活跃公网会话", metrics.sessions],
     [
@@ -576,7 +588,7 @@ function renderMetrics() {
       v: tiers.filter((p) => p === key).length,
       c: "var(--blue)",
     })),
-    "在线出口档位",
+    "在线 Gateway 档位",
   );
   hbars(
     one("#chartEvents"),
@@ -610,7 +622,7 @@ async function loadState(reopenSessions = false) {
   ]);
   if (version !== refreshVersion) return;
   state = snapshot;
-  one("#issue").disabled = !state.organizations.some((o) => o.enabled);
+
   metrics = stats;
   const field = one("#log-org");
   const previous = field.value;
@@ -639,13 +651,11 @@ async function loadState(reopenSessions = false) {
   const filter = one("#log-binding");
   const binding = filter.value;
   filter.replaceChildren(
-    new Option("全部入口", ""),
+    new Option("全部注册记录", ""),
     ...org.bindings.map(
       (b) =>
         new Option(
-          b.gateway +
-            " · " +
-            bindingStatus(b) +
+          bindingStatus(b) +
             " · " +
             new Date(b.created_at).toLocaleString(),
           b.id,
@@ -662,12 +672,12 @@ const eventNames = {
   rename: "修改组织名称",
   disable: "停用组织",
   enable: "启用组织",
-  "grant.activate": "签发首次注册码",
+  "grant.activate": "签发 Gateway 注册码",
   "grant.rotate": "签发轮换码",
-  "enroll.activate": "出口已注册",
-  "enroll.rotate": "出口已兑换轮换码",
-  "gateway.online": "出口上线",
-  "gateway.disconnected": "出口断开",
+  "enroll.activate": "Gateway 已注册",
+  "enroll.rotate": "凭证已轮换",
+  "gateway.online": "Gateway 上线",
+  "gateway.disconnected": "Gateway 断开",
   "credential.rotated": "旧凭证已轮换",
   "revoke-grant": "撤销注册码",
   "revoke-credential": "吊销凭证",
@@ -837,7 +847,6 @@ if (orgCode) {
   }
   for (const id of [
     "create",
-    "issue",
     "org-filters",
     "organization-list",
     "org-columns",
@@ -889,3 +898,69 @@ requests.onclose = () => leads.replaceChildren();
 document.addEventListener("click", (e) => {
   if (!e.target.closest(".popup")) one(".popup").open = false;
 });
+
+/* ---- 设计升级层：页签墨色指示条 / 指标数字滚动 / 面板错峰进场（配合 upgrade.css，可整体删除回退） ---- */
+(function () {
+  const REDUCE = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const nav = one(".admin-top nav");
+  if (nav) {
+    const ink = document.createElement("span");
+    ink.id = "nav-ink";
+    ink.setAttribute("aria-hidden", "true");
+    nav.append(ink);
+    const positionInk = () => {
+      const active = nav.querySelector(".active");
+      if (!active) return;
+      ink.style.opacity = "1";
+      ink.style.left = active.offsetLeft + "px";
+      ink.style.width = active.offsetWidth + "px";
+    };
+    addEventListener(
+      "resize",
+      () => requestAnimationFrame(positionInk),
+      { passive: true },
+    );
+    const baseShowPanel = showPanel;
+    showPanel = function (name) {
+      baseShowPanel(name);
+      requestAnimationFrame(() => {
+        positionInk();
+        const panel = one("#panel-" + name);
+        if (!panel || REDUCE) return;
+        panel.classList.remove("rows-enter");
+        void panel.offsetWidth;
+        panel.classList.add("rows-enter");
+        setTimeout(() => panel.classList.remove("rows-enter"), 900);
+      });
+    };
+  }
+  function countUp(node) {
+    const final = node.textContent;
+    const match = final.match(/^([\d,.]+)([\s\S]*)$/);
+    if (!match) return;
+    const target = parseFloat(match[1].replace(/,/g, ""));
+    if (!isFinite(target) || target <= 0) return;
+    const decimals = match[1].includes(".") ? 1 : 0;
+    const start = performance.now(),
+      duration = 650;
+    const step = (now) => {
+      const p = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - p, 3);
+      const value = target * eased;
+      node.textContent =
+        (decimals ? value.toFixed(decimals) : Math.round(value)) + match[2];
+      if (p < 1) requestAnimationFrame(step);
+      else node.textContent = final;
+    };
+    requestAnimationFrame(step);
+  }
+  if (!REDUCE) {
+    for (const selector of ["#statGrid", "#user-stats"]) {
+      const box = one(selector);
+      if (!box) continue;
+      new MutationObserver(() => {
+        box.querySelectorAll(".n").forEach(countUp);
+      }).observe(box, { childList: true });
+    }
+  }
+})();

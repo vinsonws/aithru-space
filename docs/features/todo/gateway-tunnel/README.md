@@ -32,7 +32,9 @@ gateway 是客户部署中唯一向局域网客户端发布 HTTP(S) 端口的应
 
 ## 1. Gateway 如何上线
 
-Gateway 代表组织的本地 Aithru 系统提供一个逻辑出口。首次注册由 Cloud 管理员通过独立后台批准，Gateway 使用一次性注册码登记本地生成的独立凭证。cloud 保存组织与出口的绑定。下文的机器指承载当前隧道连接的 Gateway 实例，出口后方可有多台设备。重连时按已登记的凭证验证实例身份。参见[组织接入需求](../organization-access/README.md)。
+每个组织只有一个逻辑 Gateway。首次提供 Cloud HTTPS 地址和一次性注册码，由 Cloud 返回组织标识，设备持久保存独立凭证。按[自动识别设计](../space-access-hardening/platform-organization.md)，Gateway 在内网建立和复核绑定与唯一 Platform 组织的映射，隧道握手和管理消息不携带内网组织 ID。重连时 Cloud 按凭证核验活动绑定，拒绝已退役的设备。下文的机器指承载隧道连接的实例。注册和更换详见 [D15、D18](../space-access-hardening/p1-gateway.md)。
+
+标准部署仅使用从 HTTPS 地址推导的 WSS。下表为显式启用多种传输时的优先级。
 
 | 首次拨号顺序 | 底层连接 | 双向流如何建立 |
 | --- | --- | --- |
@@ -40,7 +42,7 @@ Gateway 代表组织的本地 Aithru 系统提供一个逻辑出口。首次注�
 | 2 | TCP + TLS，使用 Go `crypto/tls` | TLS 握手成功后建立一个 yamux 会话。 |
 | 3 | WSS，使用标准 HTTPS WebSocket Upgrade | 两端将二进制 WebSocket 包装为字节连接，再运行同一套 yamux。 |
 
-QUIC 可监听 UDP 443，WSS 可与浏览器入口共用 TCP 443，通过固定的隧道路径区分。原生 TCP + TLS 需要可达的独立 TCP 监听端口，或在同一 TCP 端口按 ALPN 分流。部署时明确公布三个入口。每档都验证 cloud 的 TLS 身份；经过企业 HTTP 代理的 WSS 还要求该出口允许建立 WebSocket 长连接。[quic-go 双向流](https://quic-go.net/docs/quic/streams/) · [yamux](https://github.com/hashicorp/yamux) · [WebSocket 字节连接适配](https://pkg.go.dev/github.com/coder/websocket#NetConn)
+QUIC 可监听 UDP 443，WSS 可与浏览器入口共用 TCP 443，通过固定的隧道路径区分。原生 TCP + TLS 需要可达的独立 TCP 监听端口，或在同一 TCP 端口按 ALPN 分流。只配置已启用的传输入口。每档都验证 cloud 的 TLS 身份；经过企业 HTTP 代理的 WSS 还要求该出口允许建立 WebSocket 长连接。[quic-go 双向流](https://quic-go.net/docs/quic/streams/) · [yamux](https://github.com/hashicorp/yamux) · [WebSocket 字节连接适配](https://pkg.go.dev/github.com/coder/websocket#NetConn)
 
 ```mermaid
 sequenceDiagram

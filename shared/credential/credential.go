@@ -5,9 +5,23 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"time"
 )
 
-type Enrollment struct{ Org, Gateway, Code, CredentialID, SecretDigest string }
+// Enrollment selects the organization solely through the single-use grant.
+// Current is required only when rotating an existing binding.
+type Enrollment struct {
+	Code, CredentialID, SecretDigest string
+	Current                          *Proof `json:",omitempty"`
+}
+
+type Proof struct{ ID, Secret, Binding string }
+type Preview struct {
+	Org, Binding, Purpose, ReplacesID string
+	ExpiresAt                         time.Time
+}
+
+type Registration struct{ Org, Binding, CredentialID string }
 
 func Token() (string, []byte) {
 	b := make([]byte, 32)
@@ -27,6 +41,6 @@ func Digest(token string) []byte {
 
 // RotationCheck is only accepted on the HTTPS device endpoint.
 type RotationCheck struct {
-	Org, Gateway, ID, Secret, CandidateID, CandidateSecret, GrantDigest string
-	Cancel                                                              bool
+	Binding, ID, Secret, CandidateID, CandidateSecret, GrantDigest string
+	Cancel                                                         bool
 }

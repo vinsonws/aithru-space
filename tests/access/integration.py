@@ -51,6 +51,8 @@ class Platform(BaseHTTPRequestHandler):
         if self.path == "/api/internal/gateway/sessions" and body.get("identifier") == "fixture-locked":
             self.answer({"error":{"code":"AITHRU_AUTH_LOGIN_LOCKED"}},status=401,retry=17)
         elif self.path == "/api/internal/gateway/sessions" and body == {"identifier":"00127","password":"fixture-password"}:
+            if self.headers.get("X-Space-Entry")=="public" and self.server.slug=="west":
+                session["currentOrg"]["id"]="local-east" # wrong upstream result
             self.answer({**session,"refreshToken":"fixture-refresh"})
         elif self.path == "/api/internal/gateway/sessions/restore" and body == {} and not self.headers.get("Cookie") and self.headers.get("X-Aithru-Session") == "a"*43:
             failure = getattr(self.server,"restore_failure",None)
@@ -84,6 +86,8 @@ class Platform(BaseHTTPRequestHandler):
             self.send_header("Content-Length",str(len(content)))
             self.end_headers()
             self.wfile.write(content)
+        elif self.path == "/api/internal/gateway/organization":
+            self.answer({"id":self.server.org_id,"name":"Local","slug":self.server.slug})
         elif self.path == "/api/internal/gateway/apps":
             self.answer({"complete":True,"count":1,"apps": [{"appKey": "reports", "endpoint": self.server.reports_url}]})
         elif self.path == "/api/internal/gateway/sessions/current":
@@ -304,8 +308,8 @@ def suite():
                 assert not any(ck.name=="__Host-space-addition-"+org for ck in jar)
         def create_org(org,name=""):
             req(admin,"/api/admin/organizations",{"Org":org,"Name":name},204)
-        def grant(org,gateway,purpose="activate",local="local-east",replaces=""):
-            return req(admin,"/api/admin/grants",{"Org":org,"Gateway":gateway,"LocalOrg":local,"Purpose":purpose,"ReplacesID":replaces})["code"]
+        def grant(org,purpose="activate",replaces=""):
+            return req(admin,"/api/admin/grants",{"Org":org,"Purpose":purpose,"ReplacesID":replaces})["code"]
         def state():
             return req(admin,"/api/admin/state")
         # The public dev runner must create a different registered, online outlet on each start.
@@ -345,13 +349,14 @@ def suite():
             ([], "devorg", None),
             ([], "devorg", None),
             (["-org", "new-east"], "new-east", new_org["id"]),
-            (["-org", "east-lab", "-local-org", "local-east", platform], "east-lab", "local-east"),
+            (["-org", "east-lab", platform], "east-lab", "local-east"),
             (["-org", "east-lab", platform], "east-lab", "local-east"),
         ]
-        gateway_ids = set()
+        binding_ids = set()
         credentials = set()
         for attempt, (args, org, local_org) in enumerate(runs):
             upstream.org_id = local_org
+            upstream.slug = org
             label = f"auto-gateway-{attempt}"
             web = f"http://127.0.0.1:{upstream.server_port}" if local_org else ""
             runner = first_runner if attempt == 0 else launch(runner_args + args, label, dict(runner_env, GATEWAY_PLATFORM_WEB_URL=web))
@@ -364,11 +369,12 @@ def suite():
                     for binding in row["bindings"]:
                         key = snapshot["online"].get(binding["id"])
                         if key and binding["state"] == "active" and key in binding["credentials"]:
-                            assert binding["local_org"] == (local_org or row["id"])
-                            return binding["gateway"], key
-            gateway_id, key = until(fresh_online, seconds=60)
-            assert gateway_id not in gateway_ids and key not in credentials
-            gateway_ids.add(gateway_id)
+                            assert "local_org" not in binding
+                            assert "gateway" not in binding
+                            return binding["id"], key
+            binding_id, key = until(fresh_online, seconds=60)
+            assert binding_id not in binding_ids and key not in credentials
+            binding_ids.add(binding_id)
             credentials.add(key)
             if local_org:
                 lan = f"http://127.0.0.1:{gateway_port}"
@@ -438,7 +444,8 @@ def suite():
             runner.send_signal(signal.SIGINT)
             assert runner.wait(timeout=15) == 0
             run_log = (tmp / (label + ".log")).read_text()
-            for event in ("local_org=", "Cloud issued a one-time registration code", "Device identity ready",
+            assert "local_org=" not in run_log
+            for event in ( "Cloud issued a one-time registration code", "Device identity ready",
                           "online transport=wss", "Received Ctrl-C (SIGINT)", "Cloud tunnel closed",
                           "Removed temporary development identity files", "LAN listener closed", "Gateway exited"):
                 assert event in run_log, event
@@ -452,23 +459,29 @@ def suite():
         def active(org):
             row=next((o for o in state()["organizations"] if o["code"]==org),None)
             return next((b for b in row["bindings"] if b["state"]=="active"),{}) if row else {}
-        def random_credential(org,gateway,code):
+        def random_credential(code):
             secret=os.urandom(32)
-            return {"Org":org,"Gateway":gateway,"Code":code,"CredentialID":str(uuid.uuid4()),"SecretDigest":hashlib.sha256(secret).hexdigest()}
+            return {"Code":code,"CredentialID":str(uuid.uuid4()),"SecretDigest":hashlib.sha256(secret).hexdigest()}
         # A single code cannot activate the wrong org, or be consumed twice.
         req(member,"/api/admin/organizations",{"Org":"north"},want=401)
-        req(admin,"/api/admin/grants",{"Org":"north","Gateway":"north-gw","LocalOrg":"local-north","Purpose":"activate"},want=403)
+        req(admin,"/api/admin/grants",{"Org":"north","Purpose":"activate"},want=403)
         create_org("north","公网北区")
         north = next(o for o in state()["organizations"] if o["code"] == "north")
         assert north["name"] == "公网北区" and not north["bindings"]
         req(admin,"/api/admin/organizations",{"Org":"north","Name":"duplicate"},want=409)
-        code=grant("north","north-gw",local="local-north")
-        payload=random_credential("east","north-gw",code)
-        req(member,"/api/gateway/register",payload,403)
-        payload["Org"]="north"
+        code=grant("north")
+        preview = req(member, "/api/gateway/registration/preview", {"Code":code})
+        assert preview["Org"]=="north" and "LocalOrg" not in preview
+        assert req(member,"/api/gateway/registration/preview",{"Code":code}) == preview
+        payload=random_credential(code)
+        req(member,"/api/gateway/register",dict(payload, Org="east"),400)
+        req(member,"/api/gateway/register",dict(payload, Gateway="fake"),400)
+        north_binding=next(o for o in state()["organizations"] if o["code"]=="north")["bindings"][0]["id"]
         def compete(_):
             try:
-                req(browser(),"/api/gateway/register",payload,204)
+                candidate=random_credential(code)
+                registered=req(browser(),"/api/gateway/register",candidate)
+                assert registered == {"Org":"north","Binding":north_binding,"CredentialID":candidate["CredentialID"]}
                 return True
             except AssertionError as ex:
                 assert ex.args[0][2]==403
@@ -476,28 +489,56 @@ def suite():
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
             assert sorted(pool.map(compete,range(2)))==[False,True]
         create_org("expired")
-        expired=grant("expired","expired-gw")
-        db_value("UPDATE registration_grant SET expires_at=now()-interval '1 second' WHERE binding_id=(SELECT id FROM gateway_binding WHERE gateway_identifier='expired-gw')")
-        req(member,"/api/gateway/register",random_credential("expired","expired-gw",expired),403)
+        expired=grant("expired")
+        db_value("UPDATE registration_grant SET expires_at=now()-interval '1 second' WHERE binding_id=(SELECT id FROM gateway_binding WHERE org_id=(SELECT id FROM organization WHERE org_code='expired'))")
+        req(member,"/api/gateway/register",random_credential(expired),403)
         create_org("cancelled")
-        code_to_cancel=grant("cancelled","cancelled-gw")
+        code_to_cancel=grant("cancelled")
         cancelled=next(o for o in state()["organizations"] if o["code"]=="cancelled")
         req(admin,"/api/admin/change",{"Org":"cancelled","Action":"revoke-grant","ID":cancelled["bindings"][0]["grants"][0]},204)
-        req(member,"/api/gateway/register",random_credential("cancelled","cancelled-gw",code_to_cancel),403)
+        req(member,"/api/gateway/register",random_credential(code_to_cancel),403)
+        req(member,"/api/gateway/registration/preview",{"Code":expired},403)
+        req(member,"/api/gateway/registration/preview",{"Code":code_to_cancel},403)
+        assert db_value("select count(*) from information_schema.columns where table_name='gateway_binding' and column_name='local_org_id'")=="0"
         print("PASS grant expiry and cancellation")
         print("PASS operator-only grants, organization binding and concurrent one-time redemption")
 
+        upstream.slug="east"
+        west_api=ThreadingHTTPServer(("127.0.0.1",0),Platform)
+        west_api.slug,west_api.org_id,west_api.reports_url="west","local-west",upstream.reports_url
+        threading.Thread(target=west_api.serve_forever,daemon=True).start()
+        stack.callback(west_api.server_close);stack.callback(west_api.shutdown)
         binary=tmp/"gateway"
         subprocess.run(["go","build","-o",binary,"."],cwd=ROOT/"gateway",check=True)
         def gateway(exit_id,code=None,org="east"):
             identity=tmp/(exit_id+".json")
-            args=[binary,"-cloud-url",origin,"-org",org,"-gateway-id",exit_id,"-identity-file",identity,
-                  "-ca",tmp/"trust.crt","-wss",f"localhost:{port}"]
+            args=[binary,"-cloud-url",origin,"-identity-file",identity,
+                  "-ca",tmp/"trust.crt"]
             if code:
-                cf=tmp/(exit_id+".code");cf.write_text(code)
+                cf=tmp/(exit_id+".code");cf.write_text(code);cf.chmod(0o600)
                 args.extend(["-registration-code-file",cf])
-            args.append(f"platform=http://127.0.0.1:{upstream.server_port}")
-            proc=launch(args,exit_id,env)
+            service=west_api if org=="west" else upstream
+            args.append(f"platform=http://127.0.0.1:{service.server_port}")
+            if exit_id=="east-new":
+                with socket.socket() as listener:
+                    listener.bind(("127.0.0.1",0))
+                    addr="127.0.0.1:"+str(listener.getsockname()[1])
+                proc=launch(args[:-1]+["-listen","127.0.0.1:0","-ip-site","platform",args[-1]],exit_id,dict(env,GATEWAY_MANAGEMENT_HOST=addr))
+                pairing="http://"+addr+"/internal/cloud/pairing"
+                headers={"X-Space-Local-Org-Id":"local-east","Content-Type":"application/json"}
+                internal=build_opener(ProxyHandler({}))
+                def waiting():
+                    assert proc.poll() is None,(tmp/(exit_id+".log")).read_text()
+                    try:
+                        return json.load(internal.open(Request(pairing,headers=headers)))
+                    except URLError:
+                        return None
+                review=until(waiting)
+                assert review["replacement"] and active("east")["id"]==bind
+                response=internal.open(Request(pairing+"/confirm",json.dumps({"challenge":review["challenge"]}).encode(),headers=headers))
+                assert json.load(response)["decision"]=="confirm"
+            else:
+                proc=launch(args,exit_id,env)
             def ready():
                 assert proc.poll() is None, (tmp/(exit_id+".log")).read_text()
                 if not identity.exists(): return False
@@ -507,20 +548,30 @@ def suite():
                 return key if key["ID"] in state()["online"].values() else False
             key=until(ready)
             assert identity.stat().st_mode & 0o077 == 0
+            assert key["Org"]==org and key["Binding"]==active(org)["id"]
+            assert "Gateway" not in key and (not code or not cf.exists())
             return proc,key
         create_org("east")
-        first=grant("east","east-original")
+        first=grant("east")
         proc,key=gateway("east-original",first)
         bind=active("east")["id"]
         stop(proc)
         # Restore the durable pre-response state. Retrying the consumed grant must
         # authenticate the saved candidate, not register a second credential.
         identity=tmp/"east-original.json"
+        identity.write_text(json.dumps(key))
         identity.rename(tmp/"east-original.json.pending")
         proc,recovered=gateway("east-original",first)
         assert recovered["ID"]==key["ID"] and len(active("east")["credentials"])==1
         stop(proc);proc,key2=gateway("east-original")
         assert key2["ID"]==key["ID"] and active("east")["id"]==bind
+        upstream.org_id="org_other_same_slug"
+        until(lambda: key["ID"] not in state()["online"].values(),seconds=18)
+        assert proc.poll() is None
+        upstream.org_id="local-east"
+        until(lambda: key["ID"] in state()["online"].values(),seconds=25)
+        assert active("east")["id"]==bind
+        print("PASS changed Platform ID suspends public tunnel until original mapping returns")
         login_member(member,"east",204)
         enter_portal(member)
         assert db_value("select count(*) from information_schema.columns where table_name='remote_session' and column_name='refresh_box'") == "0"
@@ -535,7 +586,7 @@ def suite():
         assert me["org"]=="east" and me["apps"]==[{"appName":"云盘"}]
         req(member,"/api/admin/state",want=401)
         create_org("west")
-        _,west=gateway("west-gw",grant("west","west-gw",local="local-west"),org="west")
+        _,west=gateway("west-gw",grant("west"),org="west")
         assert west["ID"] in state()["online"].values() and key["ID"] in state()["online"].values()
         outsider=browser()
         login_member(outsider,"west",403)
@@ -621,7 +672,7 @@ def suite():
         assert set(metrics["bindings"]) == {bind}
         assert metrics["bindings"][bind]["connects"] == metrics["connects"]
         assert len(metrics["days"]) == 7 and sum(d["connects"] for d in metrics["days"]) == metrics["connects"]
-        db_value("INSERT INTO audit_event(occurred_at,actor_kind,actor_id,action,org_id,binding_id) SELECT now()-interval '3 days','gateway','fixture','gateway.disconnected',org_id,id FROM gateway_binding WHERE gateway_identifier='east-original'")
+        db_value("INSERT INTO audit_event(occurred_at,actor_kind,actor_id,action,org_id,binding_id) SELECT now()-interval '3 days','gateway','fixture','gateway.disconnected',org_id,id FROM gateway_binding WHERE org_id=(SELECT id FROM organization WHERE org_code='east') AND state='active'")
         historical = req(admin, scope)
         assert historical["disconnects"] == metrics["disconnects"]
         assert sum(d["disconnects"] for d in historical["days"]) == 1 + sum(d["disconnects"] for d in metrics["days"])
@@ -638,14 +689,45 @@ def suite():
         stop(proc);proc,after_renewal=gateway("east-original")
         assert after_renewal["ID"]==key["ID"]
         print("PASS renewed TLS leaf, existing session and reconnect with original Gateway identity")
-        rotation=grant("east","east-original","rotate");stop(proc)
+        # A live rotation cannot be cancelled as if its result were known. Only
+        # after revocation may the authenticated device discard that candidate.
+        def rotation_check():
+            raw = base64.urlsafe_b64decode(cancel_code+"=")
+            return {"ID":key["ID"],"Secret":key["Secret"],"Binding":bind,
+                    "CandidateID":candidate_id,"CandidateSecret":candidate_secret,
+                    "GrantDigest":hashlib.sha256(raw).hexdigest(),"Cancel":True}
+        candidate_id=str(uuid.uuid4())
+        candidate_secret=base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
+        cancel_code=grant("east",purpose="rotate",replaces=bind)
+        req(browser(),"/api/gateway/rotation",rotation_check(),403)
+        req(admin,"/api/admin/change",{"Org":"east","Action":"revoke-grant","ID":active("east")["grants"][0]},204)
+        req(browser(),"/api/gateway/rotation",dict(rotation_check(),Secret=west["Secret"]),403)
+        assert req(browser(),"/api/gateway/rotation",rotation_check())["state"]=="cancelled"
+        assert state()["online"][bind]==key["ID"]
+        print("PASS live rotation protected; cancellation requires revoked grant and valid predecessor")
+        rotation=grant("east",purpose="rotate",replaces=bind);stop(proc)
+        req(browser(),"/api/gateway/register",random_credential(rotation),403)
+        for proof in (west,dict(key,Secret=west["Secret"])):
+            payload=dict(random_credential(rotation),Current={k:proof[k] for k in ("ID","Secret","Binding")})
+            req(browser(),"/api/gateway/register",payload,403)
+        assert active("east")["last_rejected"]
         proc,new=gateway("east-original",rotation)
+        assert not active("east")["last_rejected"]
         req(browser(),"/api/gateway/verify",{"ID":key["ID"],"Secret":key["Secret"]},403)
         assert active("east")["id"]==bind
-        req(admin,"/api/admin/grants",{"Org":"east","Gateway":"east-new","LocalOrg":"local-east","Purpose":"activate"},409)
-        replacement=grant("east","east-new",replaces=bind);assert active("east")["id"]==bind
+        req(admin,"/api/admin/grants",{"Org":"east","Purpose":"activate"},409)
+        req(admin,"/api/admin/grants",{"Org":"east","LocalOrg":"changed","Purpose":"activate","ReplacesID":bind},400)
+        superseded=grant("east",replaces=bind)
+        replacement=grant("east",replaces=bind);assert active("east")["id"]==bind
+        req(browser(),"/api/gateway/register",random_credential(superseded),403)
+        req(browser(),"/api/gateway/register",dict(random_credential(replacement),
+            Current={k:new[k] for k in ("ID","Secret","Binding")}),403)
+        assert state()["online"][bind]==new["ID"]
         next_proc,newer=gateway("east-new",replacement)
         assert active("east")["id"]!=bind
+        assert bind not in state()["online"] and state()["online"][west["Binding"]]==west["ID"]
+        assert db_value(f"SELECT count(*) FROM gateway_credential WHERE binding_id='{bind}' AND revoked_at IS NULL")=="0"
+        assert db_value(f"SELECT count(*) FROM browser_grant WHERE binding_id='{bind}' AND revoked_at IS NULL")=="0"
         history = req(admin, "/api/admin/state?org=east")["organizations"][0]["bindings"]
         assert any(b["id"] == bind and b["state"] == "retired" and b["retired_at"] for b in history)
         assert req(admin, "/api/admin/events?org=east&binding=" + bind)["events"]
@@ -668,7 +750,8 @@ def suite():
         login_member(temporary,"east",temporary=True)
         req(admin,"/api/admin/change",{"Org":"east","Action":"revoke-credential","ID":newer["ID"]},204)
         until(lambda:newer["ID"] not in state()["online"].values())
-        until(lambda:next_proc.poll() is not None)
+        until(lambda:"Cloud tunnel stopped" in (tmp/"east-new.log").read_text())
+        assert next_proc.poll() is None  # LAN remains available after Cloud revocation
         logout = json.loads(portal_request(temporary,"/space/api/auth/session/logout",b"{}",origin))
         assert logout["localConfirmed"] is False
         ended=req(temporary,"/api/organizations")
@@ -676,12 +759,19 @@ def suite():
         req(temporary,"/api/organizations/remove",{"org":"east"},204)
         print("PASS offline logout clears temporary authorization and session")
         assert any(e["action"]=="revoke-credential" for e in state()["events"])
-        assert active("north")["gateway"]=="north-gw"
+        assert active("north")["id"]==north_binding
         req(admin,"/api/admin/change",{"Org":"east","Action":"disable"},204)
         req(member,"/api/auth/start",{"Org":"east"},403)
         req(admin,"/api/admin/change",{"Org":"east","Action":"enable"},204)
         req(member,"/api/auth/me",want=401)
         print("PASS rotation, atomic replacement, stale user session rejection, live tunnel revocation and audit")
+        # Wait for the known device to receive PAUSED before re-enabling.
+        req(admin,"/api/admin/change",{"Org":"west","Action":"disable"},204)
+        until(lambda: "Organization paused" in (tmp/"west-gw.log").read_text())
+        assert west["Binding"] not in state()["online"]
+        req(admin,"/api/admin/change",{"Org":"west","Action":"enable"},204)
+        until(lambda:state()["online"].get(west["Binding"])==west["ID"],seconds=50)
+        print("PASS paused device automatically reconnects with the original binding and credential")
 
         dev.send_signal(signal.SIGINT)
         assert dev.wait(timeout=15) == 0

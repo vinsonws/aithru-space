@@ -138,7 +138,9 @@ select.input{cursor:pointer}
 #requests { width:min(590px,92vw); max-height:80vh }
 #leads article { display:grid; padding:16px 0; gap:5px; border-top:1px solid var(--border) }
 #leads p { white-space:pre-line }
-#admin-code { overflow-wrap:anywhere; user-select:all }
+#grant-hint,#grant-result p { line-height:1.6; margin:12px 0; font-size:14px }
+#grant-org,#issued-org { font-weight:600; overflow-wrap:anywhere }
+#grant-result #admin-code,#cloud-origin { display:block; overflow-wrap:anywhere; user-select:all; padding:10px 12px; border-radius:8px; background:var(--surface-2); font:14px/1.6 monospace }
 #feedback { z-index:4 }
 #feedback:empty { display:none }
 .panel-tools,.filters label,.panel-tools label,.panel-tools select,.dlg select { min-width:0; max-width:100% }
@@ -189,3 +191,11 @@ select.input{cursor:pointer}
 #org-filters,#user-filter,.filters select { max-width:100% }
 #panel-records .panel-tools { align-items:flex-end }
 #view-admin .panel { min-width:0 }
+
+/* Motion: panel & dialog entrance */
+@media (prefers-reduced-motion:no-preference) {
+  .admin-content > .panel { animation:panelIn .32s ease }
+  dialog.dlg[open] { animation:dlgIn .22s ease }
+}
+@keyframes panelIn { from { opacity:0; transform:translateY(10px) } }
+@keyframes dlgIn { from { opacity:0; transform:scale(.97) translateY(6px) } }

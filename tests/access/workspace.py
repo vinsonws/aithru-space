@@ -4,6 +4,7 @@ Uses three disposable local PostgreSQL databases and real Cloud, Gateway,
 Platform and Chromium. All listeners bind to loopback. No Docker required.
 """
 import getpass
+import json
 import os
 import secrets
 import socket
@@ -115,36 +116,109 @@ def suite(stack, tmp):
     def organization(name, offset, login_password):
         api, management, lan = [HOST + ":" + port for port in ports[offset:offset+3]]
         local = database()
-        backend = start(name+"-platform", ["java", "-Xmx384m", "-XX:ActiveProcessorCount=2",
-                        "-jar", jar, "--server.address="+HOST, "--aithru.space.gateway=http://"+management],
+        secret = secrets.token_hex(32)
+        def launch_backend(binary, label):
+            return start(name+label, ["java", "-Xmx384m", "-XX:ActiveProcessorCount=2",
+                        "-jar", binary, "--server.address="+HOST, "--aithru.space.gateway=http://"+management],
                         PORT=ports[offset], AITHRU_DB_USERNAME=user,
                         AITHRU_DB_URL=f"jdbc:postgresql://{HOST}:5432/{local}",
-                        AITHRU_KEY_ENCRYPTION_SECRET=secrets.token_hex(32))
+                        AITHRU_KEY_ENCRYPTION_SECRET=secret)
+        previous_jar = os.getenv("SPACE_PREVIOUS_PLATFORM_JAR") if name=="west" else None
+        backend = launch_backend(previous_jar or jar, "-platform")
         wait(backend, "http://"+api+"/api/system/bootstrap/status")
         client.post("http://"+api+"/api/system/bootstrap/init", timeout=15, json=dict(
-            organizationName=name.title(), organizationSlug=name, adminEmail="admin@example.com",
+            organizationName=name.title(), organizationSlug="tokyo" if name=="west" else name, adminEmail="admin@example.com",
             adminPassword=login_password, adminDisplayName="Test")).raise_for_status()
         org = subprocess.check_output(["psql", "-h", HOST, "-d", local, "-XAtc",
                                        "select id from org_organization"], text=True).strip()
+        def identities(db=local):
+            return subprocess.check_output(["psql","-h",HOST,"-d",db,"-XAtc",
+                "select o.id,o.slug,o.name,m.user_id,m.status from org_organization o join org_member m on o.id=m.org_id order by m.user_id"])
+        original=identities()
+        if previous_jar:
+            stop(backend)
+            backup=tmp/"previous.dump"
+            run("pg_dump","-h",HOST,"-Fc","-f",backup,local)
+            restored=database()
+            run("pg_restore","-h",HOST,"--exit-on-error","-d",restored,backup)
+            assert identities(restored)==original
+            print("PASS previous Platform PostgreSQL backup restored to an isolated database")
+            backend=launch_backend(jar,"-upgraded")
+            wait(backend, "http://"+api+"/api/system/bootstrap/status")
+            assert identities()==original and org.encode() in original
+            print("PASS previous Platform database upgraded in place, organization and membership preserved")
         admin("organizations", Org=name, Name=name.title())
-        code = tmp / (name+"-code")
-        code.write_text(admin("grants", Org=name, Gateway=name, LocalOrg=org, Purpose="activate").json()["code"])
-        gateway = start(name+"-gateway", [tmp / "gateway", "-wss", cloud, "-cloud-url", domain,
-                        "-org", name, "-gateway-id", name, "-identity-file", tmp / (name+"-identity"),
-                        "-registration-code-file", code, "-ca", cert, "-listen", lan, "-ip-site", "platform"],
-                        GATEWAY_PLATFORM_API_URL="http://"+api,
-                        GATEWAY_PLATFORM_WEB_URL=f"http://{HOST}:{web.server_port}",
-                        GATEWAY_MANAGEMENT_HOST=management)
-        wait(gateway, "http://"+management+"/internal/cloud/status", lambda r: r.json()["online"])
-        return "http://"+lan
+        def register(previous=None):
+            label = name + ("-new" if previous else "")
+            code = tmp / (label+"-code")
+            status = "http://"+management+"/internal/cloud/status"
+            identity = tmp / (label+"-identity")
 
-    east = organization("east", 1, password)
+            def launch_gateway(fresh):
+                args=[tmp/"gateway","-cloud-url",domain,"-identity-file",identity,
+                      "-ca",cert,"-listen",lan,"-ip-site","platform"]
+                if fresh:
+                    code.touch(mode=0o600)
+                    code.write_text(admin("grants", Org=name, Purpose="activate",
+                                          ReplacesID=previous or "").json()["code"])
+                    args.extend(["-registration-code-file",code])
+                return start(label+"-gateway",args,GATEWAY_PLATFORM_API_URL="http://"+api,
+                             GATEWAY_PLATFORM_WEB_URL=f"http://{HOST}:{web.server_port}",
+                             GATEWAY_MANAGEMENT_HOST=management)
+
+            def decide(action):
+                wait(gateway,status,lambda r:r.json().get("connection")=="pairing")
+                assert code.exists() and not identity.exists()
+                subprocess.run(["node", ROOT/"tests/access/workspace.cjs","--pair",action],
+                        cwd=PLATFORM/"frontend",check=True,timeout=45,
+                        env=dict(os.environ,SPACE_TEST_LAN="http://"+lan,
+                                 SPACE_TEST_PASSWORD=login_password,SPACE_TEST_ORG=name))
+
+            gateway=launch_gateway(True)
+            if name=="west":
+                decide("cancel")
+                wait(gateway,status,lambda r:r.json().get("connection")=="pairing_cancelled")
+                assert not code.exists() and not identity.exists()
+                stop(gateway)
+                gateway=launch_gateway(True)
+            if name=="west" or previous:
+                decide("confirm")
+            wait(gateway, status, lambda r: r.json()["online"])
+            saved=json.loads((tmp/(label+"-identity")).read_text())
+            assert saved["LocalID"]==org and saved["Approval"]==("administrator" if name=="west" or previous else "matched")
+            assert org not in client.get(domain+"/api/admin/state",timeout=5).text
+            assert identities()==original
+            binding = client.get(status, timeout=5).json()["binding"]
+            assert binding and binding != previous and not code.exists()
+            if name=="west":
+                stop(gateway)
+                gateway=launch_gateway(False)
+                wait(gateway,status,lambda r:r.json()["online"])
+                assert client.get(status,timeout=5).json()["binding"]==binding
+                assert json.loads(identity.read_text())==saved
+                print("PASS restart without code or repeated approval on upgraded Platform")
+            return gateway, binding
+        gateway, binding = register()
+
+        def replace():
+            stop(gateway)
+            register(binding)
+
+        return "http://"+lan, replace
+
+    east, replace_east = organization("east", 1, password)
     west_password = "Test!" + secrets.token_hex(12)
-    west = organization("west", 4, west_password)
-    subprocess.run(["node", ROOT / "tests/access/workspace.cjs"], cwd=PLATFORM / "frontend",
-                   env=dict(os.environ, SPACE_TEST_CLOUD=domain, SPACE_TEST_LAN=east,
-                            SPACE_TEST_WEST=west, SPACE_TEST_WEST_PASSWORD=west_password,
-                            SPACE_TEST_PASSWORD=password), check=True, timeout=150)
+    west, _ = organization("west", 4, west_password)
+
+    def browser(*args):
+        subprocess.run(["node", ROOT / "tests/access/workspace.cjs", *args], cwd=PLATFORM / "frontend",
+                       env=dict(os.environ, SPACE_TEST_CLOUD=domain, SPACE_TEST_LAN=east,
+                                SPACE_TEST_WEST=west, SPACE_TEST_WEST_PASSWORD=west_password,
+                                SPACE_TEST_PASSWORD=password), check=True, timeout=150)
+
+    browser()
+    replace_east()
+    browser("--replacement")
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@
 
 **现状**　[Gateway Compose](../../../../gateway/deploy/compose/docker-compose.yml)和[环境模板](../../../../gateway/deploy/compose/.env.example)仍引用固定局域网地址 `192.168.1.26:8090` 和已退役的 `aithru-platform-backend:8080`。对照相邻 Platform 仓库 `edd30d47` 的部署说明，当前单容器模板的 Web 和 API 均可使用 `http://aithru-platform:80`。
 
-**建议**　按实际部署的服务名更新新安装默认值，保留已有显式配置。若配置错误，分别指出 Web、认证 API 或应用发现在哪一步失败，避免把密码改投到自动探测出来的地址。保留 [D15](p1-gateway.md#d15-安装与标识预检) 的手工配置方式与 [D19](p1-gateway.md#d19-健康状态与反馈) 的分层状态。
+**建议**　按实际部署的服务名更新新安装默认值，保留已有显式配置。若配置错误，分别指出 Web、认证 API 或应用发现在哪一步失败，避免把密码改投到自动探测出来的地址。Cloud 地址和注册码按 [D15](p1-gateway.md#d15-安装与标识预检) 单独配置，保留 [D19](p1-gateway.md#d19-健康状态与反馈) 的分层状态。
 
 **验收**　在共享 Docker 网络中完成工作台加载、登录和应用发现。验证 Platform 能按服务名访问 Gateway 的管理网络地址，其他应用所在网络无法直接连到管理监听器。地址不匹配时能定位到具体配置。Cloud 停止或公网管理未配置时，内网仍可新登录。
 

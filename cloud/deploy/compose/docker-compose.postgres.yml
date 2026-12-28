@@ -1,0 +1,35 @@
+services:
+  cloud:
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SPACE_DATABASE_URL: "host=postgres dbname=space user=space sslmode=disable"
+      PGPASSWORD: "${CLOUD_DB_PASSWORD:?Set CLOUD_DB_PASSWORD for the bundled PostgreSQL}"
+    networks: [default, database]
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    networks: [database]
+    environment:
+      POSTGRES_DB: space
+      POSTGRES_PASSWORD: "${CLOUD_DB_PASSWORD:?Set CLOUD_DB_PASSWORD for the bundled PostgreSQL}"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - type: bind
+        source: ./init.sql
+        target: /docker-entrypoint-initdb.d/01-space.sql
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "space", "-d", "space"]
+      start_period: 10s
+      interval: 3s
+      timeout: 3s
+      retries: 15
+volumes:
+  pgdata:
+networks:
+  database:
+    internal: true

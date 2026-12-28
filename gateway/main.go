@@ -26,16 +26,17 @@ import (
 )
 
 type cloudConfig struct {
-	addr                     map[string]*string
-	cancelRotation           string
-	fixed                    string
-	id, secretFile           string
-	ca, base, org, gatewayID string
-	stateFile, codeFile      string
+	devResolver         enrollment.Resolver
+	addr                map[string]*string
+	cancelRotation      string
+	fixed               string
+	id, secretFile      string
+	ca, base            string
+	stateFile, codeFile string
 }
 
 // The development build supplies the default when no Cloud flags are given.
-var devTunnel func(context.Context, relay.Routes, string) error
+var devTunnel func(context.Context, relay.Routes) error
 var devCheckPlatform func(context.Context, string) error
 var devLogf = func(string, ...any) {}
 
@@ -50,8 +51,6 @@ func run(parent context.Context) error {
 	flag.StringVar(&cloud.secretFile, "secret-file", "", "file containing a base64url 32-byte secret")
 	flag.StringVar(&cloud.ca, "ca", "", "additional trusted cloud CA PEM")
 	flag.StringVar(&cloud.base, "cloud-url", "", "HTTPS registration origin")
-	flag.StringVar(&cloud.org, "org", "", "Cloud organization code (automatic dev registration defaults to devorg)")
-	flag.StringVar(&cloud.gatewayID, "gateway-id", "", "approved gateway identifier")
 	flag.StringVar(&cloud.stateFile, "identity-file", "", "private persistent gateway identity file")
 	flag.StringVar(&cloud.codeFile, "registration-code-file", "", "one-time registration or rotation code file")
 	listen := flag.String("listen", "", "LAN HTTP(S) listen address")
@@ -80,6 +79,20 @@ func run(parent context.Context) error {
 	defer services.Close()
 	ctx, stop := context.WithCancel(parent)
 	defer stop()
+	var endpointErr error
+	if cloud.base != "" {
+		var derived string
+		_, derived, endpointErr = enrollment.Endpoints(cloud.base)
+		if endpointErr == nil {
+			if *cloud.addr["wss"] != "" && *cloud.addr["wss"] != derived {
+				endpointErr = errors.New("WSS endpoint must match Cloud URL")
+			}
+			*cloud.addr["wss"] = derived
+			if cloud.stateFile == "" {
+				cloud.stateFile = ".cache/space-gateway/identity.json"
+			}
+		}
+	}
 	var order []string
 	for _, p := range []string{"quic", "tcp", "wss"} {
 		if *cloud.addr[p] != "" && (cloud.fixed == "auto" || cloud.fixed == p) {
@@ -90,11 +103,16 @@ func run(parent context.Context) error {
 			order = append(order, p)
 		}
 	}
-	connect := func() error { return cloud.connect(ctx, services, order) }
+	connect := func() error {
+		if endpointErr != nil {
+			return endpointErr
+		}
+		return cloud.connect(ctx, services, order)
+	}
 	explicitTunnel := cloud.hasTunnelConfig()
-	autoEnroll := devTunnel != nil && !explicitTunnel
+	autoEnroll := devTunnel != nil && !explicitTunnel && endpointErr == nil
 	if autoEnroll {
-		connect = func() error { return devTunnel(ctx, services, cloud.org) }
+		connect = func() error { return devTunnel(ctx, services) }
 	}
 	if devTunnel != nil {
 		port := os.Getenv("SPACE_GATEWAY_DEV_PORT")
@@ -122,7 +140,7 @@ func run(parent context.Context) error {
 	if *listen != "" && *ipSite == "" && services["platform"] != nil && (devTunnel != nil || platformWeb != "") {
 		*ipSite = "platform"
 	}
-	if len(order) == 0 && !autoEnroll && (*listen == "" || explicitTunnel || cloud.org != "") {
+	if endpointErr == nil && len(order) == 0 && !autoEnroll && (*listen == "" || explicitTunnel) {
 		return errors.New("no configured endpoint for selected transport")
 	}
 	if len(services) == 0 && (len(order) != 0 || *statusHost == "") {
@@ -190,13 +208,17 @@ func run(parent context.Context) error {
 	if *statusHost != "" {
 		log.Printf("Gateway health %s://%s/api/health", scheme, *statusHost)
 	}
-	if len(order) != 0 || autoEnroll {
+	if len(order) != 0 || autoEnroll || endpointErr != nil {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
 			services.ConnectionState("connecting")
 			if err := connect(); err != nil && ctx.Err() == nil {
-				services.ConnectionState("rejected")
+				if errors.Is(err, enrollment.ErrCancelled) {
+					services.ConnectionState("pairing_cancelled")
+				} else {
+					services.ConnectionState("rejected")
+				}
 				log.Printf("Cloud tunnel stopped. LAN listener remains active: %v", err)
 			}
 		}()
@@ -216,7 +238,7 @@ func run(parent context.Context) error {
 func (c cloudConfig) hasTunnelConfig() bool {
 	return *c.addr["quic"] != "" || *c.addr["tcp"] != "" || *c.addr["wss"] != "" || c.fixed != "auto" ||
 		c.id != "" || c.secretFile != "" || c.ca != "" || c.base != "" ||
-		c.gatewayID != "" || c.stateFile != "" || c.codeFile != ""
+		c.stateFile != "" || c.codeFile != ""
 }
 
 func (c cloudConfig) connect(ctx context.Context, services relay.Routes, order []string) error {
@@ -236,16 +258,46 @@ func (c cloudConfig) connect(ctx context.Context, services relay.Routes, order [
 			return errors.New("invalid CA file")
 		}
 	}
-	var secret string
-	if c.stateFile != "" || c.base != "" || c.codeFile != "" || c.org != "" || c.gatewayID != "" {
-		if c.id != "" || c.secretFile != "" || c.stateFile == "" || !tunnel.ValidID.MatchString(c.gatewayID) || !tunnel.ValidID.MatchString(c.org) {
-			return errors.New("specify cloud-url, org, gateway-id and identity-file together")
+	var secret, binding string
+	if c.stateFile != "" || c.base != "" || c.codeFile != "" {
+		if c.id != "" || c.secretFile != "" || c.stateFile == "" || c.base == "" {
+			return errors.New("enrollment requires a Cloud URL and a private identity file")
 		}
-		identity, err := enrollment.Enroll(ctx, cfg, c.base, c.org, c.gatewayID, c.stateFile, c.codeFile, c.cancelRotation)
-		if err != nil {
-			return err
+		resolver := services.Resolver()
+		if c.devResolver != nil {
+			resolver = c.devResolver
 		}
-		log.Printf("Device identity ready org=%s gateway=%s credential_id=%s", identity.Org, identity.Gateway, identity.ID)
+		if resolver == nil && devTunnel == nil {
+			return errors.New("registration requires a Platform service")
+		}
+		var identity enrollment.Identity
+		for {
+			var err error
+			identity, err = enrollment.Enroll(ctx, cfg, c.base, c.stateFile, c.codeFile, c.cancelRotation, resolver)
+			if !errors.Is(err, enrollment.ErrPreviewUnavailable) && !errors.Is(err, enrollment.ErrUnavailable) && !errors.Is(err, enrollment.ErrChanged) {
+				if err != nil {
+					return err
+				}
+				break
+			}
+			state := "organization_unavailable"
+			if errors.Is(err, enrollment.ErrChanged) {
+				state = "organization_changed"
+			}
+			if errors.Is(err, enrollment.ErrPreviewUnavailable) {
+				state = "offline"
+			}
+			services.ConnectionState(state)
+			log.Printf("Cloud registration on hold: %v", err)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(5 * time.Second):
+			}
+		}
+		services.SetMapping(identity)
+		log.Printf("Device identity ready org=%s binding=%s credential_id=%s", identity.Org, identity.Binding, identity.ID)
+		binding = identity.Binding
 		c.id = identity.ID
 		secret = identity.Secret
 	} else {
@@ -277,7 +329,7 @@ func (c cloudConfig) connect(ctx context.Context, services relay.Routes, order [
 		for _, p := range candidates {
 			devLogf("Connecting to Cloud tunnel transport=%s addr=%s", p, *c.addr[p])
 			services.ConnectionState("connecting")
-			readyAt, err := services.Connect(ctx, p, *c.addr[p], cfg, hello)
+			readyAt, err := services.Connect(ctx, p, *c.addr[p], cfg, hello, binding)
 			if ctx.Err() != nil {
 				if !readyAt.IsZero() {
 					devLogf("Cloud tunnel closed transport=%s uptime=%s", p, time.Since(readyAt).Round(time.Millisecond))
@@ -321,7 +373,14 @@ func (c cloudConfig) connect(ctx context.Context, services relay.Routes, order [
 			continue
 		}
 		wait := delay/2 + rand.N(delay/2)
-		services.ConnectionState("offline")
+		switch {
+		case errors.Is(lastFailure, enrollment.ErrUnavailable):
+			services.ConnectionState("organization_unavailable")
+		case errors.Is(lastFailure, enrollment.ErrChanged):
+			services.ConnectionState("organization_changed")
+		default:
+			services.ConnectionState("offline")
+		}
 		log.Printf("Cloud unavailable. Retrying in %s. Last connection error=%v", wait.Round(time.Millisecond), lastFailure)
 		select {
 		case <-ctx.Done():

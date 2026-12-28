@@ -116,3 +116,57 @@ form.onsubmit = async (event) => {
     submit.disabled = false;
   }
 };
+
+/* 顶栏滚动态 + 段落进场 */
+const mast = document.querySelector(".mast");
+const hero = document.querySelector("#top");
+function mastState() {
+  mast.classList.toggle(
+    "scrolled",
+    (window.scrollY || pageYOffset) >
+      hero.offsetTop + hero.offsetHeight - mast.offsetHeight,
+  );
+}
+addEventListener("scroll", mastState, { passive: true });
+mastState();
+if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  const io = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries)
+        if (entry.isIntersecting) {
+          entry.target.classList.add("in");
+          io.unobserve(entry.target);
+        }
+    },
+    { threshold: 0.15 },
+  );
+  for (const el of all(
+    "#apps .stage,#apps .app-list,#faq .questions,#faq #demo",
+  ))
+    io.observe(el);
+}
+
+/* 设计升级层：首屏照片视差 + 缓慢漂移（配合 upgrade.css，可整体删除回退） */
+if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  const hero = one("#top");
+  const tick = () => {
+    if (!document.hidden && hero) {
+      const t = performance.now() / 1000;
+      hero.style.setProperty(
+        "--bs",
+        (
+          1.07 + 0.04 * (0.5 + 0.5 * Math.sin((t * 2 * Math.PI) / 22))
+        ).toFixed(4),
+      );
+      hero.style.setProperty(
+        "--bp",
+        (
+          Math.min(window.scrollY || pageYOffset || 0, hero.offsetHeight) *
+          0.08
+        ).toFixed(1) + "px",
+      );
+    }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}

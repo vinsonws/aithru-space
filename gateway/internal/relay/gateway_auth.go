@@ -60,7 +60,7 @@ func newGatewayAuth(platformWeb, platformAPI string) (*gatewayAuth, error) {
 	}
 	return &gatewayAuth{
 		base:   strings.TrimRight(platformAPI, "/") + "/api/internal/gateway",
-		client: &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		client: &http.Client{Transport: &http.Transport{IdleConnTimeout: 60 * time.Second}, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}, nil
 }
 
@@ -271,6 +271,25 @@ func (a *gatewayAuth) portalSession(w http.ResponseWriter, r *http.Request, path
 			return
 		}
 		if r.Context().Value(tunnelRequest{}) != nil && path != "/sessions/logout" {
+			var company struct{ ID string }
+			if json.Unmarshal(view["currentOrg"], &company) != nil || !matchesPortalBinding(r, r.Header.Get("X-Space-Session"), company.ID) {
+				gatewayError(w, r, 403, "GATEWAY_ORGANIZATION_MISMATCH")
+				return
+			}
+			if path == "/sessions" {
+				// Cloud authenticates the attempt using the verified reference only.
+				view = map[string]json.RawMessage{"mfaRequired": view["mfaRequired"]}
+			} else if r.Header.Get("X-Space-Profile") == "summary" {
+				var user struct {
+					DisplayName string `json:"displayName"`
+				}
+				if json.Unmarshal(view["user"], &user) != nil {
+					gatewayError(w, r, 503, "GATEWAY_INVALID_SESSION")
+					return
+				}
+				result, _ := json.Marshal(user)
+				view = map[string]json.RawMessage{"user": result}
+			}
 			delete(view, "sessionId")
 			view["publicRef"], _ = json.Marshal(r.Header.Get("X-Space-Session"))
 		}

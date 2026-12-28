@@ -29,12 +29,11 @@ func (a *activeSession) platformGet(ctx context.Context, path string, session pl
 	req.AddCookie(&http.Cookie{Name: "AITHRU_GATEWAY", Value: session.gatewayHandle})
 	req.Header.Set("X-Space-Session", session.PublicRef)
 	req.Header.Set("X-Space-Binding", a.identity.Binding)
-	req.Header.Set("X-Space-Local-Org-Id", session.CurrentOrg.ID)
 	_, err = a.doPlatform(req, out)
 	return err
 }
 
-func (a *activeSession) sessionCommand(ctx context.Context, path string, body map[string]string, handle, ref, local string, out any) (string, error) {
+func (a *activeSession) sessionCommand(ctx context.Context, path string, body map[string]string, handle, ref string, out any) (string, error) {
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return "", err
@@ -45,7 +44,6 @@ func (a *activeSession) sessionCommand(ctx context.Context, path string, body ma
 	}
 	req.Header.Set("X-Space-Session", ref)
 	req.Header.Set("X-Space-Binding", a.identity.Binding)
-	req.Header.Set("X-Space-Local-Org-Id", local)
 	req.Header.Set("Content-Type", "application/json")
 	if handle != "" {
 		req.AddCookie(&http.Cookie{Name: "AITHRU_GATEWAY", Value: handle})
@@ -125,7 +123,7 @@ func (e *loginError) Error() string { return e.code }
 
 var errChangePassword = errors.New("需要修改初始密码")
 
-type memberTarget struct{ Org, Binding, Local string }
+type memberTarget struct{ Org, Binding string }
 
 func (c *cloud) startLogin(w http.ResponseWriter, r *http.Request) {
 	var v struct {
@@ -275,8 +273,7 @@ type platformSession struct {
 	PublicRef     string
 	gatewayHandle string
 	expires       time.Time
-	User          struct{ ID, DisplayName string }
-	CurrentOrg    struct{ ID string }
+	User          struct{ DisplayName string }
 	MFARequired   bool
 }
 
@@ -341,7 +338,7 @@ func (c *cloud) memberLogin(w http.ResponseWriter, r *http.Request) {
  WHERE slot.browser=$6 AND slot.attempt_id=l.id AND slot.session_id IS NULL AND (slot.busy_until IS NULL OR slot.busy_until<now())
     AND l.id::text=$2 AND browser_nonce_digest=$1 AND l.consumed_at IS NULL AND l.expires_at>now() AND o.enabled AND b.state='active' AND o.org_code=$3 AND g.revoked_at IS NULL AND g.token_digest=$4
  AND NOT EXISTS(SELECT 1 `+activeForCookie+`)
-    RETURNING o.org_code,b.id,b.local_org_id,g.id,l.temporary OR g.temporary,gen_random_uuid()`, nonce, v.Attempt, v.Org, credential.Digest(cookie(r, "org-"+v.Org)), credential.Digest(cookie(r, "member")), browser).Scan(&target.Org, &target.Binding, &target.Local, &grant, &temporary, &ref)
+    RETURNING o.org_code,b.id,g.id,l.temporary OR g.temporary,gen_random_uuid()`, nonce, v.Attempt, v.Org, credential.Digest(cookie(r, "org-"+v.Org)), credential.Digest(cookie(r, "member")), browser).Scan(&target.Org, &target.Binding, &grant, &temporary, &ref)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			appError(w, err)
@@ -365,7 +362,7 @@ func (c *cloud) memberLogin(w http.ResponseWriter, r *http.Request) {
 	if v.NewPassword != "" {
 		body["newPassword"] = v.NewPassword
 	}
-	handle, err := a.sessionCommand(ctx, "/api/auth/session/login", body, "", ref, target.Local, &login)
+	handle, err := a.sessionCommand(ctx, "/api/auth/session/login", body, "", ref, &login)
 	if errors.Is(err, errChangePassword) {
 		failure(w, 428, "AITHRU_AUTH_PASSWORD_CHANGE_REQUIRED", "需要修改初始密码")
 		return
@@ -389,14 +386,14 @@ func (c *cloud) memberLogin(w http.ResponseWriter, r *http.Request) {
 	keep := false
 	defer func() {
 		if !keep && handle != "" {
-			a.logout(handle, ref, target.Local)
+			a.logout(handle, ref)
 		}
 	}()
 	if login.MFARequired {
 		failure(w, 403, "MFA_REQUIRED", "本地组织要求额外认证，尚未建立公网会话")
 		return
 	}
-	if handle == "" || login.CurrentOrg.ID != target.Local || login.PublicRef != ref || !login.expires.After(time.Now()) {
+	if handle == "" || login.PublicRef != ref || !login.expires.After(time.Now()) {
 		failure(w, 403, "ORG_DENIED", "无权访问该组织")
 		return
 	}
@@ -455,10 +452,10 @@ func setMemberCookies(w http.ResponseWriter, token, box string, expires time.Tim
 	setCookie(w, "gateway", box, age)
 }
 
-func (a *activeSession) logout(handle, ref, local string) error {
+func (a *activeSession) logout(handle, ref string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_, err := a.sessionCommand(ctx, "/api/auth/session/logout", map[string]string{}, handle, ref, local, nil)
+	_, err := a.sessionCommand(ctx, "/api/auth/session/logout", map[string]string{}, handle, ref, nil)
 	return err
 }
 
@@ -485,7 +482,7 @@ func (c *cloud) memberLogout(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
 		return
 	}
-	var binding, ref, local, code string
+	var binding, ref, code string
 	var removedDigest []byte
 	err := c.db.QueryRowContext(r.Context(), `WITH ended AS (
         UPDATE remote_session s SET revoked_at=coalesce(s.revoked_at,now())
@@ -493,9 +490,9 @@ func (c *cloud) memberLogout(w http.ResponseWriter, r *http.Request) {
     ), removed AS (
         UPDATE browser_grant g SET revoked_at=coalesce(g.revoked_at,now()) FROM ended e
         WHERE g.id=e.grant_id AND g.temporary RETURNING g.token_digest
-    ) SELECT b.id,e.id,b.local_org_id,o.org_code,(select token_digest from removed)
+    ) SELECT b.id,e.id,o.org_code,(select token_digest from removed)
       FROM ended e JOIN gateway_binding b ON b.id=e.binding_id JOIN organization o ON o.id=b.org_id`,
-		credential.Digest(t), r.Header.Get("X-Space-Generation")).Scan(&binding, &ref, &local, &code, &removedDigest)
+		credential.Digest(t), r.Header.Get("X-Space-Generation")).Scan(&binding, &ref, &code, &removedDigest)
 	if errors.Is(err, sql.ErrNoRows) {
 		failure(w, 409, "STALE_SESSION", "登录已切换")
 		return
@@ -511,7 +508,7 @@ func (c *cloud) memberLogout(w http.ResponseWriter, r *http.Request) {
 	clearMember(w)
 	a := c.session(binding)
 	handle, err := openGateway(t, cookie(r, "gateway"))
-	if a == nil || err != nil || a.logout(handle, ref, local) != nil {
+	if a == nil || err != nil || a.logout(handle, ref) != nil {
 		jsonOut(w, map[string]any{"localConfirmed": false, "code": "LOGOUT_UNCONFIRMED"})
 		return
 	}
@@ -534,7 +531,7 @@ func (c *cloud) memberMe(w http.ResponseWriter, r *http.Request) {
 		failure(w, 503, "GATEWAY_OFFLINE", "组织出口离线")
 		return
 	}
-	_, session, ok := c.boundPortalSession(w, r, a, t, "/api/auth/session/restore")
+	_, session, ok := c.boundPortalSession(w, r, a, t, "/api/auth/session/restore", true)
 	if !ok {
 		return
 	}

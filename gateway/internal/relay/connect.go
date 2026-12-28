@@ -10,7 +10,12 @@ import (
 	"github.com/vinsonws/aithru-space/shared/tunnel"
 )
 
-func (services Routes) Connect(ctx context.Context, p, addr string, cfg *tls.Config, hello tunnel.Message) (time.Time, error) {
+func (services Routes) Connect(ctx context.Context, p, addr string, cfg *tls.Config, hello tunnel.Message, expectedBinding string) (time.Time, error) {
+	if platform := services["platform"]; platform != nil && expectedBinding != "" {
+		if err := platform.management.checkLocal(ctx, expectedBinding); err != nil {
+			return time.Time{}, err
+		}
+	}
 	setup, cancel := context.WithTimeout(ctx, tunnel.HandshakeTimeout)
 	defer cancel()
 	s, err := tunnel.Dial(setup, p, addr, cfg)
@@ -42,6 +47,9 @@ func (services Routes) Connect(ctx context.Context, p, addr string, cfg *tls.Con
 		tunnel.Write(ctrl, tunnel.Message{Type: "ACK"})
 		return time.Time{}, tunnel.ErrRejected
 	}
+	if (expectedBinding != "" && m.Service != expectedBinding) || (m.Service != "" && expectedBinding == "" && services["platform"] != nil) {
+		return time.Time{}, tunnel.ErrRejected
+	}
 	if m.Type != "READY" || m.ID == "" {
 		return time.Time{}, errors.New("invalid READY")
 	}
@@ -65,6 +73,9 @@ func (services Routes) Connect(ctx context.Context, p, addr string, cfg *tls.Con
 	log.Printf("online transport=%s session=%s", p, m.ID)
 	live, end := context.WithCancel(ctx)
 	defer end()
+	if platform := services["platform"]; platform != nil && expectedBinding != "" {
+		go platform.management.monitor(live, expectedBinding, end)
+	}
 	go func() {
 		tunnel.Respond(ctrl)
 		end()

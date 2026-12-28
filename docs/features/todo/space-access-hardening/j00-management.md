@@ -19,6 +19,18 @@
 
 [设备注册](p1-gateway.md#d15-安装与标识预检)在隧道建立前仍走 HTTPS。应用清单继续由 Gateway 向 Platform 获取。管理操作独立于应用发现和心跳。
 
+## 组织识别与首次确认
+
+以下是[本轮新增的内网接口](platform-organization.md#首次注册和换机)。组织读取与管理员确认均在本地完成，注册前也可用。Gateway 不轮询管理指令，原有邀请和浏览器授权仍走已认证设备隧道。
+
+| 方向 | 私网接口 | 约束 |
+| --- | --- | --- |
+| Gateway → Platform | `GET /api/internal/gateway/organization` | 固定服务地址，返回唯一有效组织的 `id/name/slug`。仅限隔离服务网络，不能由业务代理转发 |
+| Platform → Gateway | `GET /internal/cloud/pairing` | 获取本机状态、Cloud 来源、公网标识、目标绑定、确认号及期限。只对本地组织匹配的内网管理员展示，无注册码、摘要或设备密钥 |
+| Platform → Gateway | `POST /internal/cloud/pairing/confirm` 或 `/internal/cloud/pairing/cancel` | Platform 重新授权后携带会话所属组织与确认号。Gateway 比对候选，原子接受一个决定。重复同一决定只查原结果，冲突、跨组织、过期或被替换均拒绝 |
+
+**内网组织字段止于 Gateway。** Platform 调用管理端口时仍传当前管理员所属组织，Gateway 与本机映射核对后按允许字段构造新消息，移除 `LocalOrg`、本地请求头及其派生值。Cloud 的操作幂等范围继续由公网组织、绑定与操作号确定。确认操作不需要先调用 `invitation.get`，取消配对只影响本机候选。
+
 ## 重置邀请的完整过程
 
 ```mermaid
@@ -143,7 +155,7 @@ Cloud 提交后的响应示例
 
 ## 离线核对与退役
 
-离线显示本组织待确认操作和原绑定，不允许跨绑定重发。恢复后按原操作号只读核对。已收到确定终态的重复查询和取消直接返回该状态。与当前绑定不一致的候选保持隔离，仅当 Cloud 在 `invitation.get` 明确返回同组织、同本地公司的退役绑定编号时，Platform 才归档对应未决操作，清除其旧邀请密文并记录审计。
+离线显示本组织待确认操作和原绑定，不允许跨绑定重发。恢复后按原操作号只读核对。已收到确定终态的重复查询和取消直接返回该状态。Cloud 在 `invitation.get` 仅返回当前公网组织的退役绑定编号。Gateway 核对发起方和当前映射，并在本地管理响应中附上已验证的 Cloud 来源、公网组织和当前绑定，供 Platform 首次操作时留存和后续比对。Platform 对照本地记录，只有原 Cloud 来源、公网组织、当前本地组织和退役绑定编号全部匹配才归档对应未决操作、清除旧邀请密文并记录审计。证据不足保持隔离，不能仅凭公网组织相同清理其他公司的记录。
 
 退役编号由 `retiredBindings` 返回，每页最多 512 条，按退役时间降序、绑定编号升序排列。若 `moreRetiredBindings` 为真，Platform 通过 `invitation.get` 的 `payload.offset` 继续读取。跨页核对期间保持当前绑定和本地组织不变。Gateway 或 Cloud 不可用时保留未确认的候选，不能仅凭网络地址变化判定退役。
 

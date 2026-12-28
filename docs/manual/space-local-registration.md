@@ -24,7 +24,9 @@
 
 ## 开发模式自动注册
 
-在仓库根目录运行 `./gateway/scripts/run.sh dev`。默认连接本机开发 Cloud（端口 18443），以 `devorg` 作为 Cloud 登录组织标识。新组织的 Platform 组织 ID 默认使用 Cloud 生成的 UUID。每次启动会申请一次性注册码，生成新的 Gateway 出口和设备凭证；新出口注册成功时接替同一组织的旧出口，绑定旧出口的成员需要重新登录。同一进程内的断线重连沿用本次身份。
+在仓库根目录运行 `./gateway/scripts/run.sh dev`。默认连接本机开发 Cloud（端口 18443），联调时默认使用本地短标识，纯注册测试默认使用 `devorg`。每次启动会申请一次性注册码，生成新的 Gateway 出口和设备凭证；新出口注册成功时接替同一组织的旧出口，原绑定下的成员需要重新添加组织并登录。同一进程内的断线重连沿用本次身份。
+
+本机开发默认只允许回环地址直接查询组织。联调时将 `GATEWAY_PLATFORM_API_URL` 设为本机后端地址，避免通过前端代理查询。正式 Docker 部署使用管理网络专用别名。
 
 本机联调管理功能时，为 Gateway 进程设置 `GATEWAY_MANAGEMENT_HOST=127.0.0.1:18089`，为 Platform 进程设置 `AITHRU_SPACE_GATEWAY=http://127.0.0.1:18089`。这组地址仅供两端在同一受信开发机运行。若本机 80 不可用，设置 `SPACE_GATEWAY_DEV_PORT=18088` 并在浏览器地址中加上该端口。正式容器使用独立网络，无需配置管理地址。
 
@@ -38,11 +40,11 @@
 
 配置了 Platform 上游时，Gateway 会在启动时请求该地址下的 `/api/system/bootstrap/status`。接口须在 3 秒内返回 HTTP 200 并确认 Platform 已完成初始化。检查失败时，终端显示原因，启动在注册出口前结束。
 
-打开 [Cloud 组织登录页](https://localhost:18443/login)，按[分发邀请与登录](#分发邀请与登录)先添加组织。使用该 Platform 组织中已有成员的账号和密码。接入已有 Platform 时，如果其组织 ID 与后台显示的 Cloud 组织 ID 不同，首次运行请在 `platform=` 前加上 `-local-org 原组织ID`。已有活动入口会沿用上次绑定。Cloud 的组织标识允许 1 至 63 个小写字母、数字、下划线或连字符，首字符为字母或数字。
+打开 [Cloud 组织登录页](https://localhost:18443/login)，按[分发邀请与登录](#分发邀请与登录)先添加组织。使用该 Platform 组织中已有成员的账号和密码。接入已有 Platform 时先升级服务，保留原库和密钥。Gateway 自动读取原组织。Cloud 的组织标识允许 1 至 63 个小写字母、数字、下划线或连字符，首字符为字母或数字。
 
 Cloud 和 Gateway 可以按任意顺序启动。若更改 Cloud 的 `SPACE_DEV_PORT` 或 `SPACE_DEV_DIR`，启动 Gateway 时使用相同设置。终端显示 `online transport=wss` 后，可在 Cloud 管理后台按 org 查看活动出口。停止 Gateway 后，注册历史保留在测试数据库。
 
-开发终端会显示 Platform 就绪检查的地址和耗时、Cloud 与 Platform 组织标识、注册码签发、设备身份就绪及隧道连接结果。业务请求会记录服务名、方法、上游状态码及收到响应头的耗时。按 Ctrl-C 后，可在终端看到关闭活动隧道、清理临时身份、关闭监听器的结果，以及本次运行时长。
+开发终端会显示 Platform 就绪检查的地址和耗时、公网组织标识、注册码签发、设备身份就绪及隧道连接结果。业务请求会记录服务名、方法、上游状态码及收到响应头的耗时。按 Ctrl-C 后，可在终端看到关闭活动隧道、清理临时身份、关闭监听器的结果，以及本次运行时长。
 
 普通构建会记录监听地址、设备身份就绪、隧道上线及异常断开。候选协议全部连接失败时，每轮输出一条摘要，包含最后一次错误和下次重试时间。收到停止信号和进程退出时各记录一条，退出行包含运行时长。逐次拨号、逐请求的上游日志及正常清理细节只在开发构建中输出。
 
@@ -68,27 +70,39 @@ Platform 的 Web 入口用于页面转发。登录、会话恢复、校验和活
 
 ## 手动授权和持久身份注册
 
-1. 在“组织与出口”中选择“创建公网组织”，填写公网 org 和显示名称。选中该组织，点击“创建接入入口”，填写出口标识并签发注册码。首次创建入口时，Platform 组织 ID 默认填入 Cloud 组织 ID。新应用配置使用后台显示的 Cloud 组织 ID 和组织名称。接入旧部署时，只有 ID 不一致才需要填写旧 ID；旧名称可以保留。
-2. 签发后，将只展示一次的注册码保存到 Gateway 的私有文件。以下命令从标准输入接收注册码，粘贴后按回车和 Ctrl-D。
+每个组织只有一个 Gateway。**首次接入只给 Gateway 提供 Cloud 地址和设备注册码。** 不需要手填组织标识、设备名称、WSS 地址或本地组织 ID。不要把设备注册码发给成员。
 
-   ```sh
-   mkdir -p .cache/space-gateway
-   (umask 077; cat > .cache/space-gateway/registration-code)
+1. 登录 Cloud 管理后台，打开“组织管理”并创建或选择组织。点击“生成 Gateway 注册码”。建议沿用 Platform 的短标识。无需查询或填写内部组织 ID。核对后生成，注册码仅显示一次，15 分钟内有效。
+2. 在 `gateway/deploy/compose/.env` 填写 `GATEWAY_CLOUD_URL=https://space.example.com`，或使用实际 HTTPS 地址，如 `https://192.168.1.29`。只填来源，非默认端口需保留。自签环境先核对公开证书及 IP 或域名，保存到同目录的 `state/ca.pem`。不要复制 Cloud 私钥。
+3. 在 Gateway 主机的仓库根目录执行以下 Bash 命令，输入时不会回显注册码。若身份目录由 Docker 建立且归 root 所有，请使用目录所有者权限写入，保持文件私有。自定义 `GATEWAY_STATE_DIR` 时用实际目录替换下例路径。
+
+   ```bash
+   state=gateway/deploy/compose/state
+   mkdir -p -m 700 "$state"
+   (
+     set -e
+     umask 077
+     read -rs -p 'Gateway 注册码: ' code
+     printf '\n'
+     test -n "$code"
+     tmp=$(mktemp "$state/.code.XXXXXXXX")
+     printf '%s\n' "$code" > "$tmp"
+     mv "$tmp" "$state/registration-code"
+   ) && ./gateway/scripts/run.sh up
    ```
 
-3. 启动 Gateway。下面的 `platform` 是组织登录流程使用的本地平台服务标识。把其值换成从 Gateway 可访问、同时提供 Aithru `/apps`、页面资源和 API 的真实套件 Web 地址。
+4. Gateway 自动识别唯一有效的本地组织。首次接入且短标识一致时自动完成。若两边标识不同或在正式环境重新注册，组织管理员从局域网登录 Platform，打开“管理中心 → 公网访问”，核对本地组织、Cloud 地址及公网标识后点击“确认接入”。选错时点击“取消接入”，由 Cloud 管理员撤销错误注册码后重新签发。换机前先确认旧授权、邀请和公网登录将失效。
+5. 在 Cloud 组织详情刷新，确认目标组织和 Gateway 在线。Gateway 的 `Device identity ready` 表示已登记，`online transport=wss` 表示隧道已连接。再到 Platform 的“公网访问”确认管理查询和应用发现。局域网健康检查通过不代表公网已连通。
+6. Gateway 自动清理已兑换的注册码。只读挂载需手动移除原码。保留整个私有目录，包括 `identity.json` 及未确认时的 `identity.json.pending`，重启复用设备凭证。不要把目录复制给其他组织，或用更改地址的方式切换 Cloud。
 
-   ```sh
-   ./gateway/scripts/dev.sh \
-     -cloud-url https://localhost:18443 -wss localhost:18443 \
-     -org east -gateway-id east-gw \
-     -ca .cache/space-dev/tls.crt \
-     -identity-file .cache/space-gateway/identity.json \
-     -registration-code-file .cache/space-gateway/registration-code \
-     platform=http://127.0.0.1:18080
-   ```
+直接运行正式二进制时，等价接入参数为 `-cloud-url https://space.example.com -identity-file state/identity.json -registration-code-file state/registration-code`，首次成功后去掉注册码文件参数。省略 `-identity-file` 时正式二进制把身份保存在当前目录下的 `.cache/space-gateway/identity.json`。自签部署加 `-ca state/ca.pem`。开发模式的 `-org` 只用于测试后台签发。
 
-4. 在后台点“刷新”，确认活动出口显示在线。Gateway 后续重启沿用相同身份文件，可省略 `-registration-code-file`。容器部署需持久挂载身份文件所在目录（包括注册中的 `.pending` 文件）。若兑换提交后响应丢失，使用同一目录重试会验证已登记的候选凭证。
+## 已有 Platform 升级
+
+1. 备份并验证原 Platform 数据库，保留原安装配置及加密密钥。先用最新配套 Platform 镜像和 Compose 模板启动，Flyway 在原库上升级到 V24。检查原组织、成员和内网登录，切勿再次初始化。未升级的旧服务不能直接接入。
+2. 确认 Platform 已建立 `aithru-space-management` 隔离网络，再按上节配置新版 Gateway。公网接入要求配套版本的 Cloud 和 Gateway。Cloud 单独准备空库，旧开发设备使用新身份目录和新注册码，原卷留作备份。不要清空 Platform 库。
+3. 组织不可用、存在多个有效组织或 ID 与已保存映射不符时，公网暂停。检查上游、管理网络及原身份目录，恢复原组织后自动重连。确需更换组织或无法找回映射时，使用“重新注册 Gateway”，不得手工修改身份文件。确认超时或更换注册码后重新启动 Gateway。
+4. 如需回退，先关闭新公网入口，按备份恢复配套的 Platform 版本和数据库，复验原账号与业务。切换已提交时旧设备无法重新上线。
 
 ## 独立启动局域网入口
 
@@ -126,13 +140,13 @@ Cloud 管理页面与各组织的工作台共享浏览器来源。仅发布由�
 
 ## 换出口、轮换与撤销
 
-- **更换出口**：在目标组织详情选择“创建接入入口”，填写新的出口标识。在新的 Gateway 安装目录兑换激活码。兑换成功前原出口继续服务。兑换的数据库事务提交后，原绑定退役，旧凭证和旧公网会话失效。新 Gateway 完成握手后显示在线。
-- **轮换或补发凭证**：在当前活动绑定选择“轮换或补发凭证”，用新授权文件、同一出口标识和原身份目录重新启动 Gateway。旧凭证最迟十分钟后到期，新凭证首次成功建连时立即撤销旧凭证。轮换保留绑定。
+- **重新注册 Gateway**　换机或丢失身份时，在原组织详情点击“重新注册 Gateway”，使用新的独立身份目录。签发后至新设备兑换成功前，旧设备继续服务。兑换成功后旧设备断开，原邀请、浏览器授权和公网会话失效。待新隧道上线并重新生成邀请后，成员需重新添加组织并登录。内网账号和组织不变。
+- **轮换凭证**　仍持有有效原凭证时点击“轮换凭证”，将新码放入原身份目录的 `registration-code` 并重启 Gateway。新凭证上线后旧凭证立即失效，最长过渡十分钟。轮换保留绑定和有效浏览器授权。原凭证已被吊销且没有其他可用凭证时，请重新注册。
 - **撤销注册码**：在尚未兑换的授权旁点击“撤销注册码”。注册码有效期为十五分钟，限单次使用。
 - **吊销凭证**：在凭证旁点击“吊销凭证”并确认目标组织。Cloud 关闭使用该凭证的连接，并拒绝后续握手。
 - **停用组织**：停用后中断公网接入，撤销该组织的公网会话、未完成登录和未使用授权。重新启用后设备等待下一次复核并重新认证。原绑定下仍有效的浏览器授权保留，用户需重新登录，旧邀请不会恢复。可在“接入记录”查看审批、兑换、上线、断线及撤销事件。
 
-首次注册尚无正式身份时，如果授权过期或填错，可更换同一组织和出口的注册码后重新启动。保留挂起文件，Gateway 会复用同一候选身份。
+首次注册尚无正式身份时，如果授权过期或填错，可重新签发目标组织的注册码后重新启动。保留挂起文件，Gateway 会复用同一候选身份。
 
 同一出口换证中断时保留身份文件、原注册码和 `.pending`。常规重启使用同一目录核对候选。需要放弃未完成的轮换时，先在 Cloud 撤销原注册码或等其到期。停止原进程，沿用相同注册参数追加 `-cancel-rotation <候选凭证ID>`。候选已生效时按已生效处理，结果不明时保留文件。不要手工删除候选文件。
 
@@ -140,7 +154,7 @@ Cloud 管理页面与各组织的工作台共享浏览器来源。仅发布由�
 
 ## 后台日常管理
 
-在“组织与出口”中输入组织名称、登录标识、Cloud 组织 ID 或出口标识，可以再按接入状态筛选。组织列表显示当前活动出口的状态；点击组织进入独立页面 `/admin/orgs/<org>`，可收藏该地址。组织详情保留当前入口、待注册入口和已退役入口。如果显示“注册码失效”，可重新创建接入入口并签发新码。
+在“组织管理”搜索组织名称、组织标识或 Cloud 组织 ID，可按状态筛选。点击组织打开独立页面 `/admin/orgs/<org>`。页面展示当前 Gateway、待激活和历史注册。注册码失效时重新签发，重发会撤销同一用途的未用旧码。
 
 在组织详情中，点“修改组织名称”更新 Cloud 显示名称。已添加组织保留原标识，已有内网组织映射继续生效。
 
@@ -148,12 +162,61 @@ Cloud 管理页面与各组织的工作台共享浏览器来源。仅发布由�
 
 后台「运行总览」显示在线组织与组织总数、在线出口、有效浏览器授权、活跃公网会话和近 24 小时的连接事件数。点击「需要关注的组织」中的一行打开组织详情。24 小时上线、断开和首次注册次数按 Cloud 已记录的事件累计，包含已退役入口在统计窗口内的记录。在「连接趋势」中可切换近 7 天和近 30 天，查看按北京时间自然日汇总的上线和断开次数。点击更新时间旁的刷新按钮更新数据。
 
-打开组织页后，指标限定到当前组织。每个入口显示当前状态、生命周期时间和近 24 小时的上线与断开次数。点击“查看入口记录”可追溯该绑定的签发、注册、上下线和凭证操作。同一出口标识再次使用时，可根据创建时间区分不同绑定。Cloud 异常停止时可能没有断开记录，当前在线状态以实际隧道为准。
+打开组织页后，指标限定到当前组织。每个入口显示当前状态、生命周期时间和近 24 小时的上线与断开次数。点击“查看接入记录”可追溯该绑定的签发、注册、上下线和凭证操作。多次重新注册时，可根据创建时间区分不同绑定。Cloud 异常停止时可能没有断开记录，当前在线状态以实际隧道为准。
 
 在“接入记录”中选择组织，可查看操作时间、操作人及目标。每次显示最多 50 条，点击“加载更早记录”继续追溯。
 
 ## 首次部署 Cloud
 
-Cloud 的数据库模式读取 `SPACE_DATABASE_URL`，首次在空 PostgreSQL 库初始化版本 8。版本 7 在启动时自动新增演示预约表并升级为版本 8，原有组织和会话保留。更早的开发库不做迁移，请为本版指定另一空库。首次初始化管理员时设置 `SPACE_ADMIN_LOGIN` 与 `SPACE_ADMIN_PASSWORD`。后续启动可移除这两个环境变量，已有账号的密码不会被覆盖。指定 `-cert`、`-key` 和 `-wss` 开启 HTTPS 页面、注册 API 与 WSS 入口，也可配置现有 QUIC 或 TCP/TLS 监听。Cloud 的 TLS 监听在新握手时加载证书链与私钥，部署续期证书时应成对更新。公有 CA 签发的证书使用系统信任库，可省略 Gateway 的 `-ca`。
+### 使用 Docker Compose
+
+在公网主机使用单个 Cloud 实例。安装 Docker Engine 和带有 `config --environment`、`up --wait` 的 Compose 插件。构建需要仓库的 `cloud/` 和 `shared/`。官网、演示预约、组织登录页、运维后台、注册接口及 WSS 服务随正式镜像一起发布。没有 Gateway 在线时也能登录后台、建组织、签发注册码。组织成员登录和进入工作台需要对应的 Gateway 连通内网 Platform。
+
+1. 在仓库根目录执行以下命令。已有环境文件时保留原文件和密码。
+
+   ```sh
+   cp -n cloud/deploy/compose/.env.example cloud/deploy/compose/.env
+   chmod 600 cloud/deploy/compose/.env
+   mkdir -p cloud/deploy/compose/tls
+   ```
+
+2. 在 `cloud/deploy/compose/.env` 设置以下参数。建议用密码管理器分别生成两个随机密码。值包含 `$` 或 `#` 时用单引号包围。环境文件只保存在部署机上。
+
+   | 参数 | 如何设置 |
+   | --- | --- |
+   | `SPACE_PUBLIC_URL` | 浏览器使用的 HTTPS 来源，如 `https://space.example.com`。不要带路径。非标准公网端口要写在来源中 |
+   | `CLOUD_HTTPS_PORT`、`CLOUD_BIND_ADDRESS` | 默认在宿主机 `0.0.0.0:443` 发布 HTTPS 和 WSS，转到容器 TCP 8443。若由本机反向代理对外提供入口，可绑定 `127.0.0.1` 和空闲端口。代理到 Cloud 仍使用 HTTPS，保留公网 Host，允许 `/tunnel` 升级 WebSocket |
+   | `SPACE_ADMIN_LOGIN`、`SPACE_ADMIN_PASSWORD` | 首次初始化的 Cloud 管理员，默认账号 `admin`，密码 12–72 字节。正式版没有默认密码。已有账号时修改环境变量不会重置密码 |
+   | `CLOUD_DB_PASSWORD` | 内置数据库必填。首次初始化后继续保留。只改环境文件无法修改已建库的密码 |
+   | `SPACE_DATABASE_URL` | 可选。填写容器可达的外部 PostgreSQL 连接串后，脚本只部署 Cloud。首次用有建表权限的独立空库，无需设置 `CLOUD_DB_PASSWORD`。切换数据库前先用旧配置执行 `down`，数据不会自动转移 |
+   | `CLOUD_TLS_DIR` | 默认为 `cloud/deploy/compose/tls/`。相对路径均以 Compose 目录为准。只读挂载整个目录，容器需能读取证书和私钥 |
+
+3. 在证书目录放置与公网域名匹配的证书链 `fullchain.pem` 和私钥 `privkey.pem`。容器以 UID、GID 65532 运行。以下为普通 Linux Docker 主机的权限示例。证书更新时同步替换两份文件并保持权限。若使用证书工具的符号链接，确保目标也在挂载目录中。
+
+   ```sh
+   sudo chgrp 65532 cloud/deploy/compose/tls cloud/deploy/compose/tls/*.pem
+   sudo chmod 750 cloud/deploy/compose/tls
+   sudo chmod 640 cloud/deploy/compose/tls/*.pem
+   ./cloud/scripts/run.sh up
+   ```
+
+4. 脚本构建正式镜像、后台启动服务并等待健康检查。检查使用容器内回环地址及配置的公网主机名，核对 HTTPS、数据库和可用管理员。无须已有组织或隧道。再从公网执行 `curl -fsS https://space.example.com/api/health`，将域名替换为自己的地址。预期得到 `{"cloud":"ready"}`。打开 `/admin/login` 验证登录，在“组织管理”创建组织。保存好初始管理员密码后，清空环境文件里的 `SPACE_ADMIN_PASSWORD` 并再次执行 `up`。
+5. 更新时重复执行 `./cloud/scripts/run.sh up`。停止用 `./cloud/scripts/run.sh down`，不会删除命名数据卷。使用其他环境文件时，在两条命令前都指定 `CLOUD_COMPOSE_ENV_FILE=/绝对路径/cloud.env`。不带参数或使用 `dev` 只会启动开发环境。
+
+内置 PostgreSQL 17 位于专用内部网络，不发布数据库端口。Cloud 用非超级用户 `space` 访问数据库。默认项目名为 `aithru-space-cloud`，数据卷为 `aithru-space-cloud_pgdata`。以下命令适用于默认环境文件。在仓库根目录查看 Cloud 日志或备份内置数据库。备份包含管理员和组织接入数据，按敏感文件保管，并在隔离环境验证恢复。
+
+```sh
+docker compose -f cloud/deploy/compose/docker-compose.yml logs --tail 80 cloud
+umask 077
+docker compose -f cloud/deploy/compose/docker-compose.yml \
+  -f cloud/deploy/compose/docker-compose.postgres.yml \
+  exec -T postgres pg_dump -U space -d space -Fc > "$HOME/cloud-$(date +%Y%m%d-%H%M%S).dump"
+```
+
+首次启动失败时先检查域名、证书目录权限、两个密码和数据库连接。修正后再运行 `up`，不要为排障删除数据卷。健康检查只说明 Cloud 自身就绪。公网 DNS、证书信任和隧道连通性要从实际客户端确认。
+
+### 直接运行二进制
+
+Cloud 的数据库模式读取 `SPACE_DATABASE_URL`，首次通过一份建库脚本初始化空 PostgreSQL 库。正常重启复用该库。旧开发库不自动迁移，请为本版准备独立空库并保留旧数据卷。开发模式使用新的 `SPACE_DEV_DIR`。首次初始化管理员时设置 `SPACE_ADMIN_LOGIN` 与 `SPACE_ADMIN_PASSWORD`。正式版在数据库中没有可用管理员时会终止启动，日志中会说明原因。后续启动可移除这两个环境变量，已有账号的密码不会被覆盖。指定 `-cert`、`-key` 和 `-wss` 开启 HTTPS 页面、注册 API 与 WSS 入口，也可配置现有 QUIC 或 TCP/TLS 监听。Cloud 的 TLS 监听在新握手时加载证书链与私钥，部署续期证书时应成对更新。公有 CA 签发的证书使用系统信任库，可省略 Gateway 的 `-ca`。
 
 当前活动隧道属于持有连接的单个 Cloud 进程，本版本按单 Cloud 实例运行。旧的静态凭证模式和回环代理供隧道集成测试使用，在数据库模式下关闭该测试代理。

@@ -2,6 +2,37 @@
 
 [计划与依赖](implementation-plan.md) · [开发接口](../../../developer/space-access.md) · [操作手册](../../../manual/space-local-registration.md)
 
+## 组织自动识别与原库升级
+
+[本轮计划](implementation-plan.md#本轮增量计划)的 SP16、SP17、PL09、PL10 已实现。J04 按已有 Platform 升级至最新版验证。Cloud 与 Gateway 沿用原隧道协议版本 1。Cloud 将接入、认证、管理和预约表合并在一份 `schema.sql` 中，空库基线为 1，不提供旧开发库迁移。原 Platform 在既有库上执行 Flyway 至 V24。正式首次注册标识不同或重新注册时，内网管理员在兑换前确认。开发构建的本机临时注册保留同标识自动接替。下文 SP09 及更早记录仅代表历史版本。
+
+| 验证 | 结果与边界 |
+| --- | --- |
+| 真实升级 | 分别从 Platform `cd6bf92a`（V21）、`be1749fd`（V23）构建服务，在 PostgreSQL 创建组织和账号，备份恢复到隔离库并原库升级。核对原组织 ID、名称、标识和成员关系。原管理员可内网登录、确认配对、发邀请及公网登录。没有读取日本客户生产库 |
+| 真实工作台 | 两套 Gateway 与 Platform、单台 Cloud、Chromium。验证同标识自动接入、不同标识内网取消后重新发码、确认后免码重启、换机确认、重发邀请、切换及旧会话隔离 |
+| 设备和控制面 | Go 含 PostgreSQL 的竞态测试、开发构建测试及静态检查通过。验证预览不消费、错误组织及过期拒绝、取消不自动重试、重启和回执恢复。运行中改成同标识不同内部 ID 后断开公网，恢复原 ID 后用原凭证重连 |
+| 隧道 | `./tests/tunnel/run.sh` 和 `./tests/tunnel/run.sh --network` 通过。覆盖 QUIC、TCP、WSS、错误凭证、自动回退、断线接替和静默丢包恢复 |
+| Platform | 后端全量测试启用相邻应用用例，240 项通过，无跳过。前端生产构建和 432 项测试通过。退役分页只清除归属证据匹配的旧记录 |
+| 部署边界 | 静态核对专用网络、双方别名和端口映射通过。本机没有 Docker，未运行本轮 Compose 镜像和跨容器网络演练。可按[开发文档](../../../developer/space-access.md#真实工作台回归)复验。现场升级前仍应备份、核对版本及管理网络 |
+
+## SP09 按组织注册 Gateway
+
+**已实现并完成隔离验证。** Cloud 从空 PostgreSQL 库初始化版本 9，不提供旧开发库迁移或旧协议兼容。Gateway 只需要 Cloud HTTPS 地址和私有注册码文件，证书信任独立配置。Platform 沿用原有管理接口，未增加注册参数。使用方法见[手册](../../../manual/space-local-registration.md#手动授权和持久身份注册)。
+
+| 验证 | 覆盖范围 |
+| --- | --- |
+| Go 与 PostgreSQL | 普通及开发构建、竞态检测、组织管理并发、来源及证书校验、拒绝重定向、私有文件、只靠候选凭证恢复、换证绑定不符和取消 |
+| `tests/access/integration.py` | 后台签发，拒绝自报归属、过期、撤销、重发旧码和重复兑换。验证真实 WSS、换证原凭证校验、取消、旧设备断开、原绑定的成员授权与登录失效、组织暂停后恢复 |
+| `tests/access/workspace.py` | 两套真实 Platform 与 Gateway，Cloud 管理后台浏览器签发和撤销，跨组织登录隔离。重新注册后使用原 Platform 再次发邀请、添加和登录 |
+| `tests/access/cloud_deployment.py --gateway` | Linux Docker 正式镜像、空库启动、持久化、私有信任证书、非默认端口自动推导、注册码清理和无注册码重启 |
+| `tests/access/docker_network.py`、`tests/tunnel/run.sh` 及 `--network` | 两个默认 80、自定义 LAN 端口、缺少管理网络、内外网隔离、传输回退、断网恢复、错误证书和错误设备凭证 |
+
+上述结果针对隔离环境。实际主机未升级。原库和原身份目录应独立保留。本目录仍有其他功能的实地验收项。
+
+## 上轮实现基线
+
+下文保留手填标识版本的历史结果。
+
 本次在 Space `09dc00e` 和 Platform `deff9c29` 的工作区验证。Cloud 从 PostgreSQL 空库初始化版本 8。Platform 的 V22 关联公网会话，V23 保存管理操作与受保护的本地候选。本轮修复没有新增数据库迁移。Cloud、Gateway、Platform 和工作台配套部署。
 
 ## 本轮修复复核

@@ -7,6 +7,43 @@ async function login(page, secret = password) {
   await page.click("#login [type=submit]");
   await page.waitForURL("**/space/apps");
 }
+async function checkRegistration(browser) {
+  const context = await browser.newContext({ignoreHTTPSErrors:true,locale:"zh-CN"});
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  await page.goto(cloud + "/admin/login");
+  await page.fill("#aAccount", "testadmin");
+  await page.fill("#aPass", password);
+  await page.click("#aSubmit");
+  await page.getByRole("button", {name:"组织管理"}).click();
+  await page.click("#create");
+  await page.fill('#organization-form [name="Org"]', "enrollment");
+  await page.click("#save-org");
+  await page.getByRole("button", {name:"生成 Gateway 注册码"}).click();
+  assert.equal(await page.locator('[name="Gateway"]').count(), 0);
+  const local = page.locator('#grant-form [name="LocalOrg"]');
+  assert.equal(await local.count(), 0);
+  await page.click("#issue-code");
+  await page.waitForSelector("#admin-code");
+  assert.equal(await page.textContent("#cloud-origin"), cloud);
+  assert.ok(/^[A-Za-z0-9_-]{43}$/.test(await page.textContent("#admin-code")));
+  await page.click("#done");
+  await page.waitForFunction(() => document.querySelector("#admin-code").textContent === "");
+  assert.equal(await page.getByText(/Platform 组织 ID/).count(),0);
+  page.once("dialog", d => d.accept());
+  await page.getByRole("button", {name:"撤销注册码"}).click();
+  await page.locator("#binding-detail").getByText("注册码失效", {exact:true}).waitFor();
+  await page.goto(cloud + "/admin/orgs/east");
+  await page.click("#new-binding");
+  assert.match(await page.textContent("#grant-hint"), /旧设备将断开/);
+  assert.equal(await local.count(), 0);
+  await page.click("#cancel");
+  await page.getByRole("button", {name:"轮换凭证"}).click();
+  assert.match(await page.textContent("#grant-hint"), /保留身份目录/);
+  assert.equal(await local.count(), 0);
+  await context.close();
+  console.log("PASS Cloud organization registration UI, grant revocation, replacement warning and rotation");
+}
 async function run(browser) {
   const context = await browser.newContext({
     locale: "zh-CN",
@@ -213,6 +250,40 @@ async function run(browser) {
 (async () => {
   const browser = await chromium.launch();
   try {
+    if (process.argv.includes("--pair")) {
+      const context = await browser.newContext({locale:"zh-CN"});
+      const page = await context.newPage();
+      page.setDefaultTimeout(12000);
+      await page.goto(lan + "/space/login");
+      await login(page);
+      await page.goto(lan + "/space/admin/space");
+      await page.getByText(process.env.SPACE_TEST_ORG==="west" ? /West .*tokyo.*west/ : /East .*east.*east/).waitFor();
+      const cancel = process.argv.includes("cancel");
+      await page.getByRole("button",{name:cancel ? "取消接入" : "确认接入"}).click();
+      await page.getByText(cancel ? /已取消本机接入/ : /已确认，请稍后刷新/).waitFor();
+      console.log(cancel ? "PASS LAN administrator cancelled pending pairing" :
+        "PASS LAN organization administrator pairing before Cloud tunnel");
+      await context.close();
+      return;
+    } else if (process.argv.includes("--replacement")) {
+      const context = await browser.newContext({locale:"zh-CN", ignoreHTTPSErrors:true});
+      context.setDefaultTimeout(12000);
+      const admin = await context.newPage();
+      admin.on("dialog", d => d.accept());
+      await admin.goto(lan + "/space/login");
+      await login(admin);
+      await admin.goto(lan + "/space/admin/space");
+      await admin.getByText("生成邀请", {exact:true}).click();
+      const code = await admin.locator("code").last().innerText();
+      const member = await context.newPage();
+      await member.goto(cloud + "/login#add=" + code);
+      await member.getByText("确认添加", {exact:true}).click();
+      await login(member);
+      assert.equal((await (await member.request.get(cloud+"/api/organizations")).json()).current,"east");
+      console.log("PASS replacement Gateway with existing Platform, fresh invitation and member login");
+      return;
+    }
+    await checkRegistration(browser);
     await run(browser);
   } finally {
     await browser.close();

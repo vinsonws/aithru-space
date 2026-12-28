@@ -19,6 +19,8 @@ type channel struct {
 	since                     time.Time
 }
 type manager struct {
+	mapping    atomic.Pointer[mapping]
+	pair       pairingState
 	live       atomic.Pointer[channel]
 	state      atomic.Pointer[connectionState]
 	candidates []string
@@ -89,6 +91,8 @@ func managementPeer(peer string, next http.Handler) http.Handler {
 func (m *manager) handler() http.Handler {
 	mux := http.NewServeMux()
 	slots := make(chan struct{}, 8)
+	mux.HandleFunc("GET /internal/cloud/pairing", m.pairingHandler)
+	mux.HandleFunc("POST /internal/cloud/pairing/{decision}", m.pairingHandler)
 	mux.HandleFunc("GET /internal/cloud/status", func(w http.ResponseWriter, r *http.Request) {
 		s := m.live.Load()
 		info := map[string]any{"online": s != nil, "process": "running", "checkedAt": time.Now(), "discovery": "unavailable", "auth": "unavailable"}
@@ -128,6 +132,10 @@ func (m *manager) handler() http.Handler {
 			}
 		}
 		if s != nil {
+			if id := m.mapping.Load(); id != nil {
+				info["cloudOrigin"] = id.cloud
+				info["publicOrg"] = id.org
+			}
 			info["connection"] = "online"
 			info["binding"] = s.binding
 			info["publicUrl"] = s.origin
@@ -138,7 +146,10 @@ func (m *manager) handler() http.Handler {
 		json.NewEncoder(w).Encode(info)
 	})
 	relay := func(w http.ResponseWriter, r *http.Request) {
-		var cmd tunnel.Command
+		var cmd struct {
+			tunnel.Command
+			LocalOrg string `json:"localOrg"`
+		}
 		if r.Method == "GET" {
 			cmd.Action = "operation.get"
 			cmd.Target = r.PathValue("id")
@@ -159,7 +170,8 @@ func (m *manager) handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		fail := func(state string) { json.NewEncoder(w).Encode(map[string]string{"status": state}) }
 		s := m.live.Load()
-		if s == nil || cmd.Binding != s.binding {
+		id := m.mapping.Load()
+		if s == nil || cmd.Binding != s.binding || id == nil || cmd.LocalOrg != id.local || m.checkLocal(r.Context(), s.binding) != nil {
 			fail("not_sent")
 			return
 		}
@@ -180,7 +192,7 @@ func (m *manager) handler() http.Handler {
 		defer stream.Close()
 		deadline, _ := ctx.Deadline()
 		stream.SetDeadline(deadline)
-		data, _ := json.Marshal(cmd)
+		data, _ := json.Marshal(cmd.Command)
 		if tunnel.Write(stream, tunnel.Message{Type: "MANAGE", Data: data}) != nil {
 			fail("pending")
 			return
@@ -190,7 +202,15 @@ func (m *manager) handler() http.Handler {
 			fail("pending")
 			return
 		}
-		w.Write(resp.Data)
+		var reply map[string]json.RawMessage
+		if json.Unmarshal(resp.Data, &reply) != nil || reply == nil || m.live.Load() != s {
+			fail("pending")
+			return
+		}
+		reply["cloudOrigin"], _ = json.Marshal(id.cloud)
+		reply["publicOrg"], _ = json.Marshal(id.org)
+		reply["binding"], _ = json.Marshal(id.binding)
+		json.NewEncoder(w).Encode(reply)
 	}
 	mux.HandleFunc("POST /internal/cloud/request", relay)
 	mux.HandleFunc("GET /internal/cloud/operations/{id}", relay)

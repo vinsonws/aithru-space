@@ -70,6 +70,24 @@ export function lineChart(box, on, off, labels, aria) {
     });
   }
   box.appendChild(svg);
+  drawIn(svg.querySelectorAll(".ser-on,.ser-off"));
+}
+function drawIn(lines) {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  for (const line of lines) {
+    const len = line.getTotalLength();
+    line.style.strokeDasharray = len;
+    line.style.strokeDashoffset = len;
+    line
+      .animate(
+        { strokeDashoffset: [len, 0] },
+        { duration: 400, easing: "ease-out", fill: "forwards" },
+      )
+      .onfinish = () => {
+        line.style.strokeDasharray = "";
+        line.style.strokeDashoffset = "";
+      };
+  }
 }
 export function donutChart(box, segs, aria) {
   box.innerHTML = "";
@@ -139,8 +157,12 @@ export function hbars(box, items, aria) {
     row.setAttribute("aria-label", `${it.label} ${it.v}`);
     row.innerHTML = `<span class="hb-l"></span><span class="hb-track"><span class="hb-fill"></span></span><span class="hb-v">${it.v}</span>`;
     const bar = row.querySelector(".hb-fill");
-    bar.style.width = (it.v / max) * 100 + "%";
+    bar.style.width = "0%";
     bar.style.backgroundColor = it.c;
+    bar.getBoundingClientRect();
+    requestAnimationFrame(() => {
+      bar.style.width = (it.v / max) * 100 + "%";
+    });
     row.querySelector(".hb-l").textContent = it.label;
     box.appendChild(row);
   });

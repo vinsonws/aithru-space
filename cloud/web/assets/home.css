@@ -1,5 +1,6 @@
 html { scroll-padding-top:90px }
-.mast { position:sticky; top:0; background:var(--bg); z-index:5 }
+.mast { position:sticky; top:0; background:transparent; border-bottom:1px solid transparent; z-index:5; transition:background .25s,border-color .25s }
+.mast.scrolled { background:var(--bg); border-color:var(--border) }
 .bar { justify-content:flex-start }
 #main-menu,nav,.preferences { display:flex; align-items:center }
 #main-menu { flex:1; justify-content:space-between; margin-left:44px }
@@ -12,17 +13,22 @@ nav a[aria-current],nav a:hover { color:var(--ink); font-weight:500 }
 .pill .icon { width:14px; height:14px; stroke-width:1.9 }
 .signin { min-width:180px; height:43px; border:1px solid var(--line); color:var(--ink) }
 .signin:hover { border-color:var(--fg) }
-#top { padding:26px 0 48px; text-align:center }
+#top { position:relative; overflow:hidden; padding:76px 24px 84px; text-align:center; background:#0c1725 }
+#top::before { content:""; position:absolute; inset:-8% 0; background:#339ada url(login-assets/desktop-day.webp) center 42% / cover; z-index:0 }
+.dark #top::before { background-image:url(login-assets/desktop-night.webp) }
+#top::after { content:""; position:absolute; inset:0; background:rgba(10,10,10,.45); z-index:0 }
+.dark #top::after { background:rgba(10,10,10,.28) }
+#top > * { position:relative; z-index:1 }
 h1,h2 { color:var(--ink); font-weight:560; letter-spacing:-.018em }
+#top h1 { color:#fff }
 h1 { font-size:clamp(44px,4.31vw,62px); line-height:76px }
 .intro { margin-top:17px; color:var(--fg-2); font-size:17px; line-height:28px }
+#top .intro { color:rgba(255,255,255,.82) }
 #top .primary { width:162px; height:50px; margin:27px auto 42px; font-size:15px }
 .valley {
   display:flex; align-items:center; justify-content:center; flex-direction:column; gap:27px;
-  min-height:496px; border-radius:24px; padding:28px;
-  background:#339ada url(login-assets/desktop-day.webp) center 96% / cover;
+  padding:38px 0 6px;
 }
-.dark .valley { background-image:url(login-assets/desktop-night.webp) }
 .example {
   text-align:left; width:min(572px,100%); padding:0 29px 16px; min-height:191px;
   border:1px solid white; border-radius:20px; background:rgb(250 252 255 / .94);
@@ -121,12 +127,12 @@ footer a:hover { color:var(--ink) }
   nav a { padding:8px 0 }
   .preferences { align-self:start }
   .signin { margin-left:auto; min-width:142px; height:39px; font-size:12.5px }
-  #top { padding:28px 0 }
+  #top { padding:28px 16px 36px }
   h1 { font-size:37px; line-height:47px }
   .intro { font-size:15px; line-height:26px; margin-top:24px }
   h1 span,.intro span { display:block }
   #top .primary { width:134px; height:44px; font-size:14px; margin:26px auto 36px }
-  .valley { padding:14px; min-height:442px; gap:22px; border-radius:20px }
+  .valley { padding:26px 0 0; gap:22px }
   .example { min-height:154px; border-radius:15px; padding:0 17px 12px; max-width:420px }
   .question { min-height:56px; gap:5px; font-size:13.5px }
   .question img { width:26px; height:26px; margin-left:-6px }
@@ -178,3 +184,30 @@ footer a:hover { color:var(--ink) }
   html:not(:lang(zh)) nav { gap:10px }
   html:not(:lang(zh)) .signin { min-width:150px }
 }
+
+/* Hero scene chrome & motion */
+.mast:not(.scrolled) { color:#fff }
+.mast:not(.scrolled) .brand { color:#fff }
+.mast:not(.scrolled) nav { color:rgba(255,255,255,.85) }
+.mast:not(.scrolled) nav a[aria-current],.mast:not(.scrolled) nav a:hover { color:#fff }
+.mast:not(.scrolled) .signin { color:#fff; border-color:rgba(255,255,255,.4) }
+.mast:not(.scrolled) .signin:hover { border-color:#fff }
+.mast:not(.scrolled) .icon-button:hover { background:#88888816 }
+.mast .menu-items { color:var(--fg) }
+@media (max-width:760px) {
+  .mast:not(.scrolled) #main-menu { background:#10151c; border-color:rgba(255,255,255,.12) }
+}
+@media (prefers-reduced-motion:no-preference) {
+  #top::before { animation:heroDrift 22s ease-in-out infinite alternate }
+  #top h1,#top .intro,#top .primary,.valley { opacity:0; transform:translateY(18px); animation:heroIn .6s ease-out forwards }
+  #top h1 { animation-delay:.05s }
+  #top .intro { animation-delay:.13s }
+  #top .primary { animation-delay:.21s }
+  .valley { animation-delay:.3s }
+  .example { animation:cardFloat 8s ease-in-out 1.4s infinite alternate }
+  #apps .stage,#apps .app-list,#faq .questions,#faq #demo { opacity:0; transform:translateY(18px); transition:opacity .6s ease,transform .6s ease,background-color .5s }
+  #apps .stage.in,#apps .app-list.in,#faq .questions.in,#faq #demo.in { opacity:1; transform:none }
+}
+@keyframes heroDrift { from{transform:scale(1.06) translateX(-1%)} to{transform:scale(1.12) translateX(1%)} }
+@keyframes heroIn { to{opacity:1;transform:none} }
+@keyframes cardFloat { to{transform:translateY(-7px)} }

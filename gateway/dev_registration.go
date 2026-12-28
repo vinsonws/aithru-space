@@ -5,7 +5,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -23,30 +22,43 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vinsonws/aithru-space/gateway/internal/enrollment"
 	"github.com/vinsonws/aithru-space/gateway/internal/relay"
 	"github.com/vinsonws/aithru-space/shared/credential"
 	"github.com/vinsonws/aithru-space/shared/tunnel"
 )
 
-var devLocalOrg string
+var devOrg string
 
 func init() {
-	flag.Func("local-org", "local Platform organization ID for automatic dev registration (legacy deployments only)", func(value string) error {
-		id := strings.TrimSpace(value)
-		if id == "" || len(id) > 200 {
-			return errors.New("local Platform organization ID must contain 1 to 200 bytes")
-		}
-		devLocalOrg = id
-		return nil
-	})
+	flag.StringVar(&devOrg, "org", "", "organization to create or select in the development admin API")
 	devLogf = log.Printf
 	devTunnel = connectDevGateway
 	devCheckPlatform = checkConfiguredPlatform
 }
 
-func connectDevGateway(ctx context.Context, services relay.Routes, org string) error {
+// The loopback-only dev runner deliberately replaces its disposable device
+// every time it starts. A different organization still requires approval.
+type developmentResolver struct{ enrollment.Resolver }
+
+func (d developmentResolver) Confirm(ctx context.Context, cloud string, target credential.Preview, local enrollment.Organization) error {
+	if target.Org == local.Slug {
+		return nil
+	}
+	return d.Resolver.Confirm(ctx, cloud, target, local)
+}
+
+func connectDevGateway(ctx context.Context, services relay.Routes) error {
+	org := devOrg
 	if org == "" {
 		org = "devorg"
+		if resolver := services.Resolver(); resolver != nil {
+			local, err := resolver.Discover(ctx)
+			if err != nil {
+				return err
+			}
+			org = local.Slug
+		}
 	}
 	if !tunnel.ValidID.MatchString(org) || org != strings.ToLower(org) {
 		return errors.New("dev org must be a lowercase Cloud organization code (1–63 characters)")
@@ -60,7 +72,6 @@ func connectDevGateway(ctx context.Context, services relay.Routes, org string) e
 		return errors.New("SPACE_DEV_PORT must be a local Cloud port between 1 and 65535")
 	}
 	addr := net.JoinHostPort("localhost", strconv.Itoa(n))
-	runID := strings.ToLower(rand.Text())
 	dir, err := os.MkdirTemp("", "space-gateway-dev-*")
 	if err != nil {
 		return err
@@ -74,13 +85,15 @@ func connectDevGateway(ctx context.Context, services relay.Routes, org string) e
 	}()
 	cfg := cloudConfig{
 		addr: map[string]*string{"wss": &addr}, base: "https://" + addr,
-		ca:  filepath.Join(os.Getenv("SPACE_DEV_DIR"), "tls.crt"),
-		org: org, gatewayID: "gateway-" + runID,
+		ca:        filepath.Join(os.Getenv("SPACE_DEV_DIR"), "tls.crt"),
 		stateFile: filepath.Join(dir, "identity"), codeFile: filepath.Join(dir, "grant"),
 	}
-	log.Printf("Registering a new development Gateway with local Cloud at %s org=%s gateway=%s", cfg.base, cfg.org, cfg.gatewayID)
+	if local := services.Resolver(); local != nil {
+		cfg.devResolver = developmentResolver{local}
+	}
+	log.Printf("Registering a new development Gateway with local Cloud at %s org=%s", cfg.base, org)
 	for delay := time.Second; ; delay = min(15*time.Second, delay*2) {
-		code, err := cfg.devGrant(ctx)
+		code, err := cfg.devGrant(ctx, org)
 		if err == nil {
 			log.Print("Cloud issued a one-time registration code. Enrolling Gateway identity")
 			if err := os.WriteFile(cfg.codeFile, []byte(code), 0600); err != nil {
@@ -106,7 +119,7 @@ func connectDevGateway(ctx context.Context, services relay.Routes, org string) e
 var errDevCloudBusy = errors.New("development Cloud temporarily unavailable")
 
 // Use the same authenticated grant API as the admin UI, over loopback TLS only.
-func (c cloudConfig) devGrant(ctx context.Context) (string, error) {
+func (c cloudConfig) devGrant(ctx context.Context, codeOrg string) (string, error) {
 	pem, err := os.ReadFile(c.ca)
 	if err != nil {
 		return "", err
@@ -169,11 +182,10 @@ func (c cloudConfig) devGrant(ctx context.Context) (string, error) {
 	if err := request(http.MethodGet, "/api/admin/state", nil, &state); err != nil {
 		return "", err
 	}
-	localOrg := devLocalOrg
-	payload := map[string]string{"Org": c.org, "Gateway": c.gatewayID, "LocalOrg": localOrg, "Purpose": "activate"}
+	payload := map[string]string{"Org": codeOrg, "Purpose": "activate"}
 	found := false
 	for _, org := range state.Organizations {
-		if org.Code == c.org {
+		if org.Code == codeOrg {
 			found = true
 			for _, binding := range org.Bindings {
 				if binding.State == "active" {
@@ -185,14 +197,11 @@ func (c cloudConfig) devGrant(ctx context.Context) (string, error) {
 		}
 	}
 	if !found {
-		if err := request(http.MethodPost, "/api/admin/organizations", map[string]string{"Org": c.org}, nil); err != nil {
+		if err := request(http.MethodPost, "/api/admin/organizations", map[string]string{"Org": codeOrg}, nil); err != nil {
 			return "", err
 		}
 	}
-	if localOrg == "" {
-		localOrg = "existing binding or Cloud organization ID"
-	}
-	log.Printf("Requesting development Gateway registration org=%s local_org=%s gateway=%s replaces_existing=%t", c.org, localOrg, c.gatewayID, payload["ReplacesID"] != "")
+	log.Printf("Requesting development Gateway registration org=%s replaces_existing=%t", codeOrg, payload["ReplacesID"] != "")
 	var grant struct{ Code string }
 	err = request(http.MethodPost, "/api/admin/grants", payload, &grant)
 	if err != nil {

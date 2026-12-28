@@ -9,6 +9,7 @@
 {{if eq .View "console"}}<link rel="stylesheet" href="/static/space/design.css"><link rel="stylesheet" href="/static/space/admin.css">{{end}}
 <link rel="stylesheet" href="/static/space/space.css">
 {{if eq .View "home"}}<link rel="stylesheet" href="/static/space/home.css">{{end}}
+<link rel="stylesheet" href="/static/space/upgrade.css">
 <script type="module" src="/static/space/{{.Script}}"></script>
 </head>
 <body>
@@ -46,7 +47,7 @@
     </button>
   </div>
 </header>
-<main class="wrap">
+<main>
   <section id="top">
     <h1>团队自己的 <span>AI 工作台</span></h1>
     <p class="intro">AI通运行在你的设备上，<span>帮团队查资料、写文档、排日程。</span></p>
@@ -71,6 +72,7 @@
       </div>
     </div>
   </section>
+  <div class="wrap">
   <section id="apps" aria-label="平台与应用" aria-roledescription="轮播">
     <div class="stage">
       <div class="story">
@@ -109,11 +111,15 @@
       <p role="status"></p>
     </form>
   </section>
+  </div>
 </main>
 <footer class="wrap bar"><a class="brand" href="#top">{{template "brand"}}</a><a href="/admin/login">Cloud 管理员登录</a></footer>
 {{else if eq .View "ops"}}
-<header class="wrap bar"><a class="brand" href="/">{{template "brand"}}</a><a href="/">←　返回首页</a></header>
 <main id="view-adminlogin">
+  <div class="ops-corner">
+    <a class="brand" href="/">{{template "brand"}}</a>
+    <a class="ops-back" href="/">← 返回首页</a>
+  </div>
   <div class="al-center">
     <h1>Cloud 管理员登录</h1>
     <p>请使用独立的 Cloud 管理员账号。</p>
@@ -145,7 +151,7 @@
       <button class="brand" id="adminHome">{{template "brand"}}<span>Cloud</span></button>
       <nav aria-label="后台导航">
         <button data-panel="overview">运行总览</button>
-        <button data-panel="orgs">组织与出口</button>
+        <button data-panel="orgs">组织管理</button>
         <button data-panel="users">用户活动</button>
         <button data-panel="records">接入记录</button>
       </nav>
@@ -174,7 +180,7 @@
         <div class="stat-grid" id="statGrid"></div>
         <section id="attention">
           <h3>需要关注的组织</h3>
-          <div class="attention-row"><span>组织</span><span>接入出口</span><span>当前状态</span><span>最近接入</span><span>操作</span></div>
+          <div class="attention-row"><span>组织</span><span>组织标识</span><span>当前状态</span><span>最近接入</span><span>操作</span></div>
           <div id="pending"></div>
         </section>
         <div class="chart-grid">
@@ -189,7 +195,7 @@
             <div class="donut-wrap" id="chartStatus"></div>
           </article>
           <article class="card chart-card">
-            <header><h3>隧道档位</h3><span class="hint">出口数</span></header>
+            <header><h3>隧道档位</h3><span class="hint">Gateway 数</span></header>
             <div id="chartTiers"></div>
           </article>
           <article class="card chart-card">
@@ -210,19 +216,19 @@
       <section class="panel" id="panel-orgs" hidden>
         <a class="btn btn-ghost btn-sm" id="back-orgs" href="/admin/" hidden>← 返回总览</a>
         <div class="panel-head">
-          <h2 id="board-title">组织与出口</h2>
+          <h2 id="board-title">组织管理</h2>
           <div class="panel-tools">
             <div id="org-filters" class="panel-tools">
               <div class="search-wrap"><label class="input-label" for="org-search">搜索</label>
                 <input class="input" id="org-search" type="search" placeholder="名称 / 标识 / ID"></div>
-              <select id="org-status" class="input" aria-label="组织状态"><option value="">全部状态</option><option>在线</option><option>离线</option><option>待注册</option><option>注册码失效</option><option>尚无入口</option><option>已停用</option></select>
+              <select id="org-status" class="input" aria-label="组织状态"><option value="">全部状态</option><option>在线</option><option>离线</option><option>待注册</option><option>注册码失效</option><option>未注册</option><option>已停用</option></select>
             </div>
             <button class="btn btn-secondary" id="refresh">刷新</button>
-            <button class="btn btn-secondary" id="issue" disabled>签发注册码</button>
+
             <button class="btn btn-primary" id="create">创建组织</button>
           </div>
         </div>
-            <div class="list-head" id="org-columns"><span>组织</span><span>组织 ID</span><span>出口</span><span>会话</span></div>
+            <div class="list-head" id="org-columns"><span>组织</span><span>组织 ID</span><span>Gateway</span><span>会话</span></div>
             <div class="rows" id="organization-list"></div>
             <div id="binding-detail" aria-live="polite"></div>
 </section>
@@ -239,7 +245,7 @@
         <div class="panel-head"><h2>接入记录</h2>
           <div class="panel-tools">
             <label class="search-wrap"><span class="input-label">组织</span><select class="input" id="log-org"></select></label>
-            <label class="search-wrap" id="binding-filter" hidden><span class="input-label">入口</span><select class="input" id="log-binding"></select></label>
+            <label class="search-wrap" id="binding-filter" hidden><span class="input-label">注册记录</span><select class="input" id="log-binding"></select></label>
             <button class="btn btn-secondary" id="log-refresh">刷新记录</button>
           </div>
         </div>
@@ -260,24 +266,26 @@
       </dialog>
       <dialog class="dlg" id="registration">
         <form id="grant-form">
-          <h2 id="grant-title">创建接入入口</h2>
-          <label>公网组织<select name="Org" required></select></label>
-          <label>出口标识<input required name="Gateway" pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,62}" /></label
-          ><label>Platform 组织 ID（请核对内网实际 ID）<input required name="LocalOrg" pattern="[A-Za-z0-9_:\-]{1,128}" title="须与 Platform 组织 ID 一致，最多 128 个字符" /></label
-          ><input type="hidden" name="Purpose" /><input
+          <h2 id="grant-title">生成 Gateway 注册码</h2>
+          <p id="grant-org"></p>
+          <p id="grant-hint"></p>
+          <input type="hidden" name="Org" />
+          <input type="hidden" name="Purpose" /><input
             type="hidden"
             name="ReplacesID"
           />
           <div class="tools">
             <button type="button" id="cancel">取消</button
-            ><button>签发限时注册码</button>
+            ><button type="submit" id="issue-code">确认生成</button>
           </div>
         </form>
         <div id="grant-result" hidden>
-          <h2>已签发注册码</h2>
-          <p>15 分钟内有效，仅此处显示一次。</p>
+          <h2 id="issued-title">已生成注册码</h2>
+          <p id="issued-org"></p>
+          <p>Cloud 地址</p><code id="cloud-origin"></code>
+          <p>注册码仅展示一次，15 分钟内有效。请将它保存到 Gateway 的私有文件 <code>state/registration-code</code>，不要发给成员。</p>
           <p id="admin-code"></p>
-          <button id="done">完成</button>
+          <div class="tools"><button type="button" id="copy-code">复制注册码</button><button id="done">完成</button></div>
         </div>
         <p id="grant-error" role="alert"></p>
       </dialog>

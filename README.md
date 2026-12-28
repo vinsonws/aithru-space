@@ -10,6 +10,19 @@ space 用于连接公网、设备组和用户，由公网端和内网端组成�
 
 Cloud、Gateway 和 shared 各自维护 `go.mod` 和 `go.sum`。仓库根目录的 [go.work](go.work) 将三个模块组成工作区。在根目录运行 `go test ./cloud/... ./gateway/... ./shared/...` 可测试全部 Go 包。
 
+## 独立部署 Cloud
+
+在公网主机安装 Docker 和 Compose 插件后，从仓库根目录运行。Cloud 镜像内置官网、管理后台、组织登录页和隧道服务。默认同时启动专用 PostgreSQL 17，无需部署 Gateway 或 Platform。
+
+```sh
+cp -n cloud/deploy/compose/.env.example cloud/deploy/compose/.env
+chmod 600 cloud/deploy/compose/.env
+# 填写公网 HTTPS 地址、管理员初始密码和数据库密码，按下方手册准备证书。
+./cloud/scripts/run.sh up
+```
+
+默认发布 TCP 443，HTTPS 与 WSS 共用此入口。用 `https://<域名>/admin/login` 验证首次登录。保存好管理员密码后清空环境文件中的 `SPACE_ADMIN_PASSWORD` 并再次运行 `up`。`./cloud/scripts/run.sh down` 停止服务并保留数据库卷。外部 PostgreSQL、TLS 文件权限和备份见[首次部署 Cloud](docs/manual/space-local-registration.md#首次部署-cloud)。
+
 ## 本地运行 Space
 
 在仓库根目录执行以下命令，启动 HTTPS Cloud 和专用的轻量 PostgreSQL 测试实例。
@@ -35,7 +48,9 @@ cp gateway/deploy/compose/.env.example gateway/deploy/compose/.env
 
 `up` 构建正式镜像，在后台启动容器，通过 `GET /api/health` 检查 Gateway 自身是否就绪。默认仅发布业务入口 `80:18088`，局域网用户打开 `http://<宿主机IP>/`。内部管理端口 80 只监听管理网络地址。使用内网域名时可额外设置 `GATEWAY_LAN_HOST`。可用 `GATEWAY_HTTP_PORT` 修改端口。变更路由后再次运行 `up`；停止用 `./gateway/scripts/run.sh down`。
 
-启用管理功能时先启动 Platform Compose，创建 `aithru-platform` 和 `aithru-space-management` 网络。确认已有配置的基础设施网络。Platform 在专用网络注册 `aithru-space-platform`，Gateway 按此别名校验管理请求的 TCP 来源。启动脚本仅在确认专用管理网络为内部网络后加载管理配置。缺少它时，已有业务网络仍能提供局域网访问，补齐网络后重新运行 Gateway 的启动脚本。仅部署内网入口时，Cloud 组织和出口标识留空。接入 Cloud 时按[持久身份注册](docs/manual/space-local-registration.md#手动授权和持久身份注册)签发授权，填写 `GATEWAY_CLOUD_ORG` 和 `GATEWAY_CLOUD_ID`，把注册码保存到 `gateway/deploy/compose/state/registration-code`。首次注册成功后保留整个 `state/` 目录，后续启动复用设备身份。私有 CA 可放在同一目录的 `ca.pem`。登录页就绪与 Cloud 隧道上线独立，隧道状态以 Cloud 后台或 Gateway 的 `online transport=wss` 日志为准。
+启用管理功能时先启动 Platform Compose，创建 `aithru-platform` 和 `aithru-space-management` 网络。确认已有配置的基础设施网络。Platform 在专用网络注册 `aithru-space-platform`，Gateway 按此别名校验管理请求的 TCP 来源。启动脚本仅在确认专用管理网络为内部网络后加载管理配置。缺少它时，已有业务网络仍能提供局域网访问，补齐网络后重新运行 Gateway 的启动脚本。
+
+**接入 Cloud 只需 HTTPS 地址和一次性注册码。** 已有部署先原库升级 Platform，保留密钥和组织。Gateway 自动读取内网组织，标识不一致或更换设备时由内网组织管理员在“公网访问”确认。在 Cloud 的“组织管理”选择公网组织，点击“生成 Gateway 注册码”。在 Gateway 环境文件中设置 `GATEWAY_CLOUD_URL`，按[持久身份注册](docs/manual/space-local-registration.md#手动授权和持久身份注册)将注册码放入私有文件 `gateway/deploy/compose/state/registration-code`（0600）。仅用内网时将地址留空。自签证书另放受信任的公开证书 `state/ca.pem`。Gateway 自动获取组织标识并推导 WSS。保留整个身份目录，后续启动无需注册码。请在组织详情确认在线，LAN 健康检查仅反映本地入口。
 
 ## 运行开发 Gateway
 
@@ -45,9 +60,9 @@ cp gateway/deploy/compose/.env.example gateway/deploy/compose/.env
 ./gateway/scripts/run.sh dev
 ```
 
-开发组织默认是 `devorg`，用 `-org` 指定 Cloud 登录组织标识。新应用使用 Cloud 组织 UUID 和名称，旧 Platform 可通过 `-local-org` 绑定原组织 ID。Gateway 每次启动都会注册新出口并接替同组织的旧出口，使用新凭证建立 WSS 隧道。终端显示本次的 org 和 gateway；出现 `online transport=wss` 后，可在 Cloud 管理后台按该 org 查看在线出口。仅测试设备注册时可运行 `GATEWAY_PLATFORM_WEB_URL='' ./gateway/scripts/run.sh dev`。联调成员登录时可指定 Platform 上游地址和本地组织 ID，见[开发模式自动注册](docs/manual/space-local-registration.md#开发模式自动注册)。
+联调 Platform 时开发组织默认沿用本地短标识，空上游测试使用 `devorg`，仅开发模式用 `-org` 选择后台签发注册码的测试组织。不必查询或传入 Platform 内部组织 ID。Gateway 每次启动都会注册新出口并接替同组织的旧出口，使用新凭证建立 WSS 隧道。终端显示 Cloud 返回的组织和绑定编号；出现 `online transport=wss` 后，可在 Cloud 管理后台按该 org 查看在线出口。仅测试设备注册时可运行 `GATEWAY_PLATFORM_WEB_URL='' ./gateway/scripts/run.sh dev`。联调成员登录时可指定 Platform 上游地址，见[开发模式自动注册](docs/manual/space-local-registration.md#开发模式自动注册)。
 
-[滚动登录](docs/features/current/rolling-login/README.md)在本版使用 Platform V23、配套工作台和 Gateway、Cloud 空库初始化版本 8。版本 7 的数据库会自动新增演示预约表，更早的开发库不自动转换。成员会话默认在最后一次获准的前台交互后 30 天到期。恢复原登录需保留浏览器 Cookie、Platform 数据库以及公网入口原有的出口绑定。开发模式自动替换出口时，原公网登录失效。
+[滚动登录](docs/features/current/rolling-login/README.md)在本版使用 Platform V24、配套工作台和 Gateway。Cloud 和 Gateway 沿用原隧道协议，需配套部署。Cloud 只使用一份建库脚本，请准备独立空库并保留旧开发库。成员会话默认在最后一次获准的前台交互后 30 天到期。恢复原登录需保留浏览器 Cookie、Platform 数据库以及公网入口原有的出口绑定。开发模式自动替换出口时，原公网登录失效。
 
 Gateway 通过受信内网调用 Platform 会话接口。Agent 和其他子应用自行校验操作权限与资源归属。Compose 默认直连 `http://aithru-platform:80`；跨主机部署可通过 `GATEWAY_PLATFORM_API_URL` 指定受信后端地址。内网门户提交到 `POST /space/api/auth/session/login`，Gateway 调用 `POST /api/internal/gateway/sessions`。恢复、刷新和退出分别调用同一内部前缀下的 `/sessions/restore`、`/sessions/refresh` 和 `/sessions/logout`。退出只请求 Platform 一次。升级时配套部署 Cloud、Gateway、Platform 和 Agent。Space 自身的成员登录仍使用 Cloud 根路径下的 `/api/auth/login`。
 

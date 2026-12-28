@@ -8,7 +8,6 @@ type Command struct {
 	Operation string `json:"operationId,omitempty"`
 	Target    string `json:"targetOperationId,omitempty"`
 	Binding   string `json:"binding,omitempty"`
-	LocalOrg  string `json:"localOrg,omitempty"`
 	Expected  *int64 `json:"expectedVersion,omitempty"`
 	Payload   struct {
 		Digest  string     `json:"codeDigest,omitempty"`

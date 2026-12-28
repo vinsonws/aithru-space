@@ -1,10 +1,30 @@
 # Space 接入接口
 
-适用 Cloud 空库版本 8、配套 Gateway 与 Platform V23。参见[部署与成员操作](../manual/space-local-registration.md)和[联调结果](../features/todo/space-access-hardening/implementation-status.md)。
+Cloud 与 Gateway 沿用原有握手版本 `1`，按当前接口配套构建和部署。Cloud 通过单一 [schema.sql](../../cloud/backend/internal/access/schema.sql) 初始化空库，基线为 `1`。Platform 保留 V24 原库升级。参见[部署与成员操作](../manual/space-local-registration.md)和[联调结果](../features/todo/space-access-hardening/implementation-status.md)。
+
+## Gateway 注册与重连
+
+每个组织最多有一条活动绑定和一条待激活记录。组织标识由 Cloud 返回，设备身份证明使用独立密钥。操作步骤见[持久身份注册](../manual/space-local-registration.md#手动授权和持久身份注册)。以下接口使用 HTTPS 和 JSON，不能传入独立出口标识。
+
+| 接口 | 输入及结果 |
+| --- | --- |
+| `POST /api/admin/grants` | Cloud 管理员会话和同源请求。传 `Org`、`Purpose`、`ReplacesID`。首次用 `activate` 和空前任，重注册用 `activate` 和当前绑定 ID，换证用 `rotate` 和当前绑定 ID。禁止传入内网组织。返回一次性 `code`，限 15 分钟 |
+| `POST /api/gateway/registration/preview` | 仅传 `Code`。限有效、未消费的激活码，返回 `Org`、`Binding`、`Purpose`、`ReplacesID`、`ExpiresAt`，不激活、不延长有效期。换证直接使用原设备证明 |
+| `POST /api/gateway/register` | 首装或换机只提交 `Code`、`CredentialID`（新 UUID）和 `SecretDigest`（32 字节随机密钥的 SHA-256 十六进制）。换证另传 `Current`，含原凭证 `ID`、`Secret` 和 `Binding`。原凭证必须有效且属于该绑定。200 返回 `Org`、`Binding` 和 `CredentialID` |
+| `POST /api/gateway/verify` | 提交持久化候选的 `ID` 与 `Secret`。凭证有效时返回和注册相同的归属字段。不能凭已消费的码或单独的凭证 ID 查询组织 |
+| `POST /api/gateway/rotation` | 原凭证 `ID`、`Secret`、`Binding` 及 `CandidateID`、`CandidateSecret`、`GrantDigest`、`Cancel`。核对候选，主动取消仅可恢复仍有效的原身份 |
+
+设备请求按来源限流。兑换冲突或授权失效返回通用拒绝，不披露组织。不得向其他来源转发设备凭据。重启后根据已登记的凭证握手，核对 Cloud 返回的绑定，标准部署按 HTTPS 主机和端口连接 WSS `/tunnel`。设备注册码和浏览器组织添加码用途独立。
+
+## 内网组织识别
+
+- Gateway 经隔离网络读取 Platform 的 `GET /api/internal/gateway/organization`，不带参数。只返回唯一有效组织的 `id/name/slug`。部署模板通过专用别名验证来源，原生本机开发默认信任回环地址。拒绝外部来源和转发请求。
+- 内网管理员通过 `GET /api/admin/space` 的 `pairing` 查看候选，使用 `POST /api/admin/space/pairing/confirm` 或 `/cancel` 提交 JSON 字段 `challenge`。Platform 从内网会话取组织，私网调用 Gateway 的 `GET /internal/cloud/pairing` 或同路径下的 `POST confirm`、`POST cancel`。确认前不需要隧道。
+- Gateway 仅在本机保存组织映射。下文管理示例中的 `localOrg` 只存在于 Platform 与 Gateway 之间。Gateway 按活动绑定核验后重新构造隧道命令。Cloud 只校验公网归属。
 
 ## 组织管理
 
-离线时 `pending` 返回本组织本地待确认记录，附带原 `binding`。在线时 `pending` 只含当前绑定，`otherPending` 为其他绑定下的只读摘要。重复查询或取消已终结的操作可直接返回本地终态。Cloud 在 `invitation.get` 的响应顶层可返回同一公网组织和本地组织已退役的 `retiredBindings`。每页最多 512 条，若 `moreRetiredBindings` 为真，保持绑定及本地组织不变，按已读取条数传入 `payload.offset` 继续核对。Platform 只对明确匹配的历史记录清除密文，将未决操作记为 `retired`，保留既有结果及审计。Cloud 离线、未找到结果、绑定不同都不等于已取消。
+离线时 `pending` 返回本组织本地待确认记录，附带原 `binding`。在线时 `pending` 只含当前绑定，`otherPending` 为其他绑定下的只读摘要。重复查询或取消已终结的操作可直接返回本地终态。Cloud 在 `invitation.get` 的响应顶层可返回同一公网组织已退役的 `retiredBindings`。每页最多 512 条，若 `moreRetiredBindings` 为真，保持绑定及本地组织不变，按已读取条数传入 `payload.offset` 继续核对。Gateway 在私网响应追加 `cloudOrigin`、`publicOrg` 和当前绑定。Platform 只对本地组织、来源、公网组织和退役编号全部匹配的历史记录清除密文，将未决操作记为 `retired`，保留既有结果及审计。Cloud 离线、未找到结果、绑定不同都不等于已取消。
 
 Platform 分两次提交候选与结果，每次状态写入与对应审计共用本地事务。中间的 Gateway 调用不持有数据库事务。复制添加码、复制链接和下载二维码前重新取得当前状态并比对绑定、邀请版本与有效性。
 
@@ -18,14 +38,14 @@ Platform 在 Docker 管理网络使用以下接口。Platform 的专用别名为
 | `POST /internal/cloud/request` | 请求体为下述命令。Gateway 只在当前会话上打开短流，隧道不可用不排队 |
 | `GET /internal/cloud/operations/{id}` | 请求头 `X-Space-Local-Org-Id`、`X-Space-Binding` 必须匹配原组织和绑定。只核对结果 |
 
-首次查询示例，替换两个示例标识为部署实际值。
+首次查询由 Platform 从管理员会话读取内网组织，从 Gateway 状态取得绑定。以下是私网请求与响应示例。
 
 ```json
 {"action":"invitation.get","localOrg":"org-east","binding":"37f5bcdf-9f9a-42bb-a021-5c66a518af64"}
 ```
 
 ```json
-{"operationId":"","status":"succeeded","result":{"version":0,"enabled":false,"usedCount":0}}
+{"operationId":"","status":"succeeded","binding":"37f5bcdf-9f9a-42bb-a021-5c66a518af64","cloudOrigin":"https://space.example.com","publicOrg":"east","result":{"version":0,"enabled":false,"usedCount":0}}
 ```
 
 | action | 附加字段 |
@@ -48,7 +68,7 @@ Platform 保护添加码原文，只发校验摘要。Cloud 按组织串行提�
 
 ## Gateway 与 Platform
 
-- 入口通过受信链路写入 `X-Space-Entry`。公网另传 `X-Space-Session`、`X-Space-Binding`、`X-Space-Local-Org-Id`。Gateway 过滤浏览器伪造的身份头，Platform 校验会话、入口和组织。业务侧使用经 Platform 核验的本地身份。
+- 入口通过受信链路写入 `X-Space-Entry`。Cloud 传 `X-Space-Session` 和 `X-Space-Binding`。仅 Gateway 向 Platform 添加 `X-Space-Local-Org-Id`。Gateway 过滤浏览器伪造的身份头，Platform 校验会话、入口和组织。业务侧使用经 Platform 核验的本地身份。
 - `GET /api/internal/gateway/apps` 返回 `{"complete":true,"count":0,"apps":[]}` 表示撤下全部。批次不完整暂停发现，完整批次中可定位到键的异常仅影响该键。已发布连接采用 READY、READY_ACK、PUBLISHED 顺序。
 - 本地验证可设置 `SPACE_TEST_DATABASE_URL` 指向有建 schema 权限的专用 PostgreSQL 测试库，运行 `go test -race ./cloud/... ./gateway/... ./shared/...`。测试创建独立 schema 并清理。不设置时跳过数据库并发用例。另运行 `python3 tests/access/integration.py`、`./tests/tunnel/run.sh` 和 `./tests/tunnel/run.sh --network`。
 
@@ -68,7 +88,15 @@ Platform 保护添加码原文，只发校验摘要。Cloud 按组织串行提�
 
 在相邻的 aithru-platform 仓库完成后端打包和前端生产构建，安装 Playwright Chromium。测试依赖 Python requests、OpenSSL、本机 PostgreSQL 及当前用户的本机建库权限。运行 `python3 tests/access/workspace.py`。脚本启动单台 Cloud 和两套 Gateway、Platform，使用随机端口和三个独立临时库，退出时清理。覆盖发码、停止或用尽后再次分发、添加及登录回执丢失、临时登录、授权重新添加、切换组织、旧标签页退出和内网 Cookie 过期。使用 Chromium 的手机视口打开添加链接，实体手机扫码需另测。
 
+验证既有部署升级时，用 `SPACE_PREVIOUS_PLATFORM_JAR=/path/to/previous.jar python3 tests/access/workspace.py`。脚本先用历史 JAR 建库并初始化，使用 `pg_dump` 和 `pg_restore` 验证备份，再启动新 JAR 在原库上运行 Flyway。核对组织与成员不变、内网确认和原账号登录。仅使用测试库和随机测试密码。
+
 运行 `python3 tests/access/integration.py` 可验证公网会话撤销、TLS WebSocket 升级、SSE、分段下载及隔离。
+
+## Cloud 独立部署回归
+
+`GET /api/health` 使用配置的公网 Host，无需登录。数据库可访问且存在已启用的管理员时返回 200 和 `{"cloud":"ready"}`，运行中数据库不可用时返回 503。健康检查不要求有组织、在线 Gateway 或 Platform。首次部署步骤见[操作手册](../manual/space-local-registration.md#首次部署-cloud)。
+
+在安装了 OpenSSL 和 Docker Compose 的 Linux 测试主机上执行 `python3 tests/access/cloud_deployment.py`。该脚本用随机项目名、回环端口、临时证书和独立数据卷构建正式镜像，验证缺少证书或管理员的失败路径、HTTPS、建库、管理员登录、读写预约、重复启动及停机后的数据保留。增加 `--gateway` 同时构建正式 Gateway 镜像并验证地址推导、注册码清理及保留身份重启。结束时只清理本次测试资源。
 
 ## 容器网络回归
 

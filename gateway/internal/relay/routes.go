@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -131,7 +132,23 @@ func NewRoutes(upstreams map[string]string, platformAPI string) (Routes, error) 
 			})
 		}
 		server := &http.Server{
-			Handler: s.handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second,
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if name == "platform" {
+					r.Header.Del("X-Space-Local-Org-Id")
+					if id := s.management.mapping.Load(); id != nil {
+						if r.URL.Path == "/api/auth/session/login" && s.management.checkLocal(r.Context(), id.binding) != nil {
+							gatewayError(w, r, 503, "GATEWAY_ORGANIZATION_UNAVAILABLE")
+							return
+						}
+						if binding := r.Header.Get("X-Space-Binding"); binding != "" && binding != id.binding {
+							http.Error(w, "binding changed", 403)
+							return
+						}
+						r.Header.Set("X-Space-Local-Org-Id", id.local)
+					}
+				}
+				s.handler.ServeHTTP(w, r)
+			}), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second,
 			BaseContext: func(net.Listener) context.Context {
 				return context.WithValue(context.Background(), tunnelRequest{}, true)
 			},
@@ -184,7 +201,20 @@ func upstreamProxy(name string, u *url.URL, transport http.RoundTripper, app boo
 		proxy.Transport = devLogTransport(name, u, transport)
 	}
 
+	proxy.Transport = businessTransport{proxy.Transport}
 	return proxy
+}
+
+// Also check the final path after mount rewrites. A business route must
+// never turn the Gateway into a proxy for a private management endpoint.
+type businessTransport struct{ http.RoundTripper }
+
+func (t businessTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	p := path.Clean(req.URL.Path)
+	if strings.HasPrefix(p, "/api/internal/gateway/organization") || strings.HasPrefix(p, "/internal/cloud") {
+		return nil, errors.New("private management route")
+	}
+	return t.RoundTripper.RoundTrip(req)
 }
 
 func upstreamResponse(u *url.URL, prefix string, app bool) func(*http.Response) error {

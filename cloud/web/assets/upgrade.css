@@ -1,0 +1,149 @@
+/* ============================================================================
+   Aithru Cloud · 设计升级层（upgrade.css）
+   叠加在仓库同源样式之上：大字排版、磨砂顶栏、按钮微交互、成体系动效。
+   删除本文件引用即可回到复刻基线；结构、文案、逻辑零改动。
+   ========================================================================== */
+
+/* ---- 首页：大字标题与「AI 工作台」高亮笔触 ---- */
+#top h1 { font-weight:870; letter-spacing:-.032em }
+#top h1 span { position:relative; white-space:nowrap }
+#top h1 span::after {
+  content:""; position:absolute; left:-1%; right:-1%; bottom:.05em; height:.13em;
+  background:rgba(255,255,255,.88); border-radius:999px; opacity:.92;
+}
+.dark #top h1 span::after { background:rgba(255,255,255,.72) }
+.story h2 { font-weight:640 }
+.questions h2, #demo h2 { font-weight:700; letter-spacing:-.022em }
+
+/* ---- 首页：进场重排（去 forwards 驻留，幅度加大，悬停变换可用） ---- */
+@media (prefers-reduced-motion:no-preference) {
+  #top h1,#top .intro,#top .primary,.valley {
+    opacity:1; transform:none; animation:heroInU .6s ease-out backwards;
+  }
+  #top h1 { animation-delay:.05s }
+  #top .intro { animation-delay:.13s }
+  #top .primary { animation-delay:.21s }
+  .valley { animation-delay:.3s }
+  @keyframes heroInU { from { opacity:0; transform:translateY(26px) } }
+}
+
+/* ---- 首页：照片视差与漂移（升级层接管，变量由脚本驱动） ---- */
+#top::before {
+  animation:none;
+  transform:translate3d(0, var(--bp, 0px), 0) scale(var(--bs, 1.08));
+}
+
+/* ---- 首页：顶栏磨砂与按钮微交互 ---- */
+.mast.scrolled {
+  background:color-mix(in srgb, var(--bg) 76%, transparent);
+  backdrop-filter:blur(18px) saturate(180%);
+  -webkit-backdrop-filter:blur(18px) saturate(180%);
+  box-shadow:0 1px 0 color-mix(in srgb, var(--border) 55%, transparent);
+}
+.mast .pill, .mast .icon-button {
+  transition:transform .2s ease, background .2s ease, border-color .2s ease, color .2s ease;
+}
+.mast .pill .icon { transition:transform .25s ease }
+.mast .pill:hover .icon { transform:translateX(3px) }
+.mast:not(.scrolled) .signin:hover { transform:translateY(-1px) }
+.mast .icon-button:active, #menu-toggle:active { transform:scale(.94) }
+#top .primary {
+  transition:transform .22s ease, box-shadow .22s ease, opacity .22s ease;
+  box-shadow:0 6px 18px rgba(12,23,37,.22);
+}
+#top .primary:hover { transform:translateY(-2px); box-shadow:0 12px 28px rgba(12,23,37,.3) }
+#top .primary:active { transform:translateY(0) scale(.98) }
+.examples .pill {
+  transition:transform .18s ease, background .18s ease, color .18s ease, border-color .18s ease;
+}
+.examples .pill:active { transform:scale(.96) }
+
+/* ---- 首页：示例问答卡磨砂玻璃 ---- */
+.example {
+  background:rgba(250,252,255,.72);
+  backdrop-filter:blur(18px) saturate(160%);
+  -webkit-backdrop-filter:blur(18px) saturate(160%);
+  border-color:rgba(255,255,255,.65);
+  box-shadow:0 18px 44px rgba(16,40,69,.24), 0 4px 10px rgba(16,40,69,.12),
+    inset 0 1px 0 rgba(255,255,255,.55);
+}
+.dark .example {
+  background:rgba(30,34,41,.62);
+  border-color:rgba(255,255,255,.14);
+  box-shadow:0 18px 44px rgba(0,0,0,.42), 0 4px 10px rgba(0,0,0,.3),
+    inset 0 1px 0 rgba(255,255,255,.08);
+}
+
+/* ---- 运维登录：标题加重、卡片进场、按钮加载态 ---- */
+#view-adminlogin .al-center h1 { font-weight:800; letter-spacing:-.03em }
+@media (prefers-reduced-motion:no-preference) {
+  #view-adminlogin .al-center { animation:opsIn .55s ease .08s backwards }
+  @keyframes opsIn { from { opacity:0; transform:translateY(20px); filter:blur(6px) } }
+}
+.al-card .submit { transition:opacity .2s ease, transform .2s ease }
+.al-card .submit:hover { transform:translateY(-1px) }
+.al-card .submit:disabled::after {
+  content:""; width:14px; height:14px; margin-left:10px; flex:none;
+  border:2px solid rgba(10,10,10,.22); border-top-color:rgba(10,10,10,.78);
+  border-radius:50%; animation:spinUp .7s linear infinite;
+}
+@keyframes spinUp { to { transform:rotate(360deg) } }
+#view-adminlogin .login-back .icon { transition:transform .25s ease }
+#view-adminlogin .login-back:hover .icon { transform:translateX(3px) }
+
+/* ---- 运维后台：磨砂顶栏与页签墨色指示条 ---- */
+.admin-top {
+  background:color-mix(in srgb, var(--bg) 78%, transparent);
+  backdrop-filter:blur(18px) saturate(180%);
+  -webkit-backdrop-filter:blur(18px) saturate(180%);
+}
+.admin-top nav { position:relative }
+.admin-top nav button.active { border-color:transparent }
+#nav-ink {
+  position:absolute; bottom:0; height:2px; background:var(--ink);
+  border-radius:2px; opacity:0; pointer-events:none;
+  transition:left .3s ease, width .3s ease, opacity .3s ease;
+}
+
+/* ---- 运维后台：标题层次 ---- */
+.panel-head h2 { font-weight:700; letter-spacing:-.025em }
+#attention h3, .chart-card h3, #binding-detail .dt-sub { font-weight:650 }
+
+/* ---- 运维后台：面板内容错峰进场 ---- */
+@media (prefers-reduced-motion:no-preference) {
+  .rows-enter .rows > *, .rows-enter #pending > * { animation:rowIn .32s ease backwards }
+  .rows-enter .rows > *:nth-child(2), .rows-enter #pending > *:nth-child(2) { animation-delay:.04s }
+  .rows-enter .rows > *:nth-child(3), .rows-enter #pending > *:nth-child(3) { animation-delay:.08s }
+  .rows-enter .rows > *:nth-child(4), .rows-enter #pending > *:nth-child(4) { animation-delay:.12s }
+  .rows-enter .rows > *:nth-child(5), .rows-enter #pending > *:nth-child(5) { animation-delay:.16s }
+  .rows-enter .rows > *:nth-child(6), .rows-enter #pending > *:nth-child(6) { animation-delay:.2s }
+  .rows-enter .rows > *:nth-child(7), .rows-enter #pending > *:nth-child(7) { animation-delay:.24s }
+  .rows-enter .rows > *:nth-child(8), .rows-enter #pending > *:nth-child(8) { animation-delay:.28s }
+  .rows-enter .rows > *:nth-child(n+9), .rows-enter #pending > *:nth-child(n+9) { animation-delay:.32s }
+  .rows-enter .stat-grid > * { animation:rowIn .35s ease backwards }
+  .rows-enter .stat-grid > *:nth-child(2) { animation-delay:.05s }
+  .rows-enter .stat-grid > *:nth-child(3) { animation-delay:.1s }
+  .rows-enter .stat-grid > *:nth-child(4) { animation-delay:.15s }
+  .rows-enter .stat-grid > *:nth-child(5) { animation-delay:.2s }
+  .rows-enter .chart-grid > * { animation:rowIn .4s ease backwards }
+  .rows-enter .chart-grid > *:nth-child(2) { animation-delay:.07s }
+  .rows-enter .chart-grid > *:nth-child(3) { animation-delay:.14s }
+  .rows-enter .chart-grid > *:nth-child(4) { animation-delay:.21s }
+  .rows-enter .chart-grid > *:nth-child(5) { animation-delay:.28s }
+  .rows-enter .chart-grid > *:nth-child(6) { animation-delay:.35s }
+  @keyframes rowIn { from { opacity:0; transform:translateY(9px) } }
+}
+
+/* ---- 运维后台：按钮微交互统一 ---- */
+.panel-tools .btn, .dlg .btn, #binding-detail .tools button, .filters button {
+  transition:transform .18s ease, background .18s ease, border-color .18s ease,
+    box-shadow .18s ease, color .18s ease;
+}
+.panel-tools .btn:hover, .dlg .btn:hover, #binding-detail .tools button:hover {
+  transform:translateY(-1px);
+}
+.panel-tools .btn:active, .dlg .btn:active, #binding-detail .tools button:active {
+  transform:translateY(0) scale(.98);
+}
+
+/* ---- 减弱动效下的静态回退已由全局规则处理；变量默认值保证照片静止 ---- */

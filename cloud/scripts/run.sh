@@ -1,19 +1,80 @@
 #!/bin/sh
-# Start a private, socket-only PostgreSQL cluster and the HTTPS Cloud on loopback.
+# Production Compose deployment or the isolated, loopback-only development server.
 set -eu
 usage() {
-  echo "Usage: ./scripts/run.sh [dev|help]"
-  echo "  dev   Start Cloud with a private development PostgreSQL (default)."
-  echo "  Override the HTTPS port with SPACE_DEV_PORT and the data directory with SPACE_DEV_DIR."
+  cat <<'HELP'
+Usage: ./cloud/scripts/run.sh dev|up|down|help
+  dev    Start development Cloud and a private PostgreSQL on loopback (default).
+         SPACE_DEV_PORT and SPACE_DEV_DIR override the local port and data directory.
+  up     Build and start production Cloud with Docker Compose, then wait for HTTPS.
+  down   Stop the Cloud deployment and keep the PostgreSQL data volume.
+  Setup: copy cloud/deploy/compose/.env.example to .env in that directory.
+         Set the public HTTPS URL, first administrator password and database password.
+         SPACE_DATABASE_URL selects an external PostgreSQL instead of the bundled one.
+         Supply fullchain.pem and privkey.pem under tls/ or set CLOUD_TLS_DIR.
+         CLOUD_COMPOSE_ENV_FILE selects another environment file.
+HELP
 }
+
+cloud_dir=$(CDPATH= cd "$(dirname "$0")/.." && pwd)
 if [ "$#" -gt 1 ]; then usage >&2; exit 2; fi
 case ${1:-dev} in
+  up|down)
+    compose_dir="$cloud_dir/deploy/compose"
+    env_file=${CLOUD_COMPOSE_ENV_FILE:-$compose_dir/.env}
+    if [ ! -f "$env_file" ]; then
+      echo "Missing Compose environment: $env_file (see $compose_dir/.env.example)" >&2
+      exit 1
+    fi
+    if ! command -v docker >/dev/null || ! docker compose version >/dev/null; then
+      echo "Cloud deployment requires Docker with the Compose plugin." >&2
+      exit 1
+    fi
+    CLOUD_GIT_TAG=$(git -C "$cloud_dir" rev-parse --short=12 HEAD 2>/dev/null || echo latest)
+    export CLOUD_GIT_TAG
+    database=external
+    compose() {
+      if [ "$database" = bundled ]; then set -- -f "$compose_dir/docker-compose.postgres.yml" "$@"; fi
+      docker compose --env-file "$env_file" -f "$compose_dir/docker-compose.yml" "$@"
+    }
+    # Let Compose resolve quoting and overrides. Never source the env file
+    # or silently choose a new database if interpolation is unavailable.
+    compose config --quiet
+    database=$(compose config --environment | awk '
+      /^SPACE_PUBLIC_URL=./ {valid=1}
+      /^SPACE_DATABASE_URL=./ {external=1}
+      END {if (valid) print external ? "external" : "bundled"}
+    ')
+    if [ -z "$database" ]; then
+      echo "Cloud requires Docker Compose with config --environment support." >&2
+      exit 1
+    fi
+    if [ "$1" = down ]; then compose down; exit; fi
+    compose config --quiet
+    tls_dir=$(compose config --environment | sed -n 's/^CLOUD_TLS_DIR=//p')
+    tls_dir=${tls_dir:-./tls}
+    case $tls_dir in /*) ;; *) tls_dir="$compose_dir/$tls_dir" ;; esac
+    for pem in fullchain.pem privkey.pem; do
+      if [ ! -s "$tls_dir/$pem" ]; then
+        echo "Cloud requires a TLS certificate and key. Missing or empty: $tls_dir/$pem" >&2
+        exit 1
+      fi
+    done
+    echo "Starting Cloud with $database PostgreSQL."
+    if ! compose up --build -d --wait --wait-timeout 90; then
+      echo "Cloud startup failed. Check the certificate, database and first administrator settings." >&2
+      compose ps --all >&2
+      exit 1
+    fi
+    compose ps
+    echo "Cloud HTTPS and database health check passed."
+    exit ;;
   dev) ;;
   help|-h|--help) usage; exit 0 ;;
   *) usage >&2; exit 2 ;;
 esac
 umask 077
-cd "$(dirname "$0")/../.."
+cd "$cloud_dir/.."
 state=${SPACE_DEV_DIR:-"$PWD/.cache/space-dev"}
 port=${SPACE_DEV_PORT:-18443}
 mkdir -p "$state"

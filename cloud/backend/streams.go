@@ -6,16 +6,16 @@ import (
 )
 
 type inflight struct {
-	ref, grant, org string
-	stop            context.CancelFunc
+	ref, grant, org, binding string
+	stop                     context.CancelFunc
 }
 type streams struct {
 	sync.Mutex
 	all map[*inflight]bool
 }
 
-func (c *cloud) track(ref, grant, org string, stop context.CancelFunc) func() {
-	item := &inflight{ref, grant, org, stop}
+func (c *cloud) track(ref, grant, org, binding string, stop context.CancelFunc) func() {
+	item := &inflight{ref, grant, org, binding, stop}
 	c.requests.Lock()
 	if c.requests.all == nil {
 		c.requests.all = make(map[*inflight]bool)
@@ -38,6 +38,18 @@ func (c *cloud) interruptOrg(org string) {
 	defer c.requests.Unlock()
 	for req := range c.requests.all {
 		if req.org == org {
+			req.stop()
+		}
+	}
+}
+
+// Cancel only the retired binding. A delayed completion must not interrupt
+// requests on the new Gateway for the same organization.
+func (c *cloud) interruptBinding(binding string) {
+	c.requests.Lock()
+	defer c.requests.Unlock()
+	for req := range c.requests.all {
+		if req.binding == binding {
 			req.stop()
 		}
 	}

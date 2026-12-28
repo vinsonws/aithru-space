@@ -63,7 +63,7 @@ def suite(stack, tmp):
     management = network("-management", "--internal")
     apps = network("-apps")
     api = docker("create", "--network", business, "--network-alias", "aithru-platform",
-                 "-e", "SPRING_PROFILES_ACTIVE=dev", "-e", "PORT=80",
+                 "-e", "AITHRU_SPACE_GATEWAY_PEER="+alias, "-e", "SPRING_PROFILES_ACTIVE=dev", "-e", "PORT=80",
                  "eclipse-temurin:21-jre-alpine", "java", "-jar", "/platform.jar")
     stack.callback(docker, "rm", "-f", api)
     docker("network", "connect", "--alias", peer, management, api)
@@ -86,7 +86,7 @@ with u.urlopen(u.Request(base+"init",json.dumps(data).encode(),{"Content-Type":"
         with ExitStack() as phase:
             settings = service["environment"]
             env = ["-e", "GATEWAY_HTTP_PORT="+str(port)]
-            for key in ["GATEWAY_PLATFORM_API_URL", "GATEWAY_PLATFORM_WEB_URL"] + (["GATEWAY_MANAGEMENT_HOST"] if connected else []):
+            for key in ["GATEWAY_PLATFORM_API_URL", "GATEWAY_PLATFORM_WEB_URL"] + (["GATEWAY_MANAGEMENT_HOST","GATEWAY_ORGANIZATION_URL"] if connected else []):
                 env.extend(["-e", key+"="+settings[key]])
             relay = docker("create", "--network", business, "-p", f"127.0.0.1:{port}:18088",
                            *env, "alpine:3.23", "sh", "/entrypoint.sh")
@@ -100,6 +100,17 @@ with u.urlopen(u.Request(base+"init",json.dumps(data).encode(),{"Content-Type":"
             nets = json.loads(docker("inspect", "-f", "{{json .NetworkSettings.Networks}}", relay))
             if connected:
                 ip = nets[management]["IPAddress"]
+                probe("container:"+relay, """
+import json,sys,urllib.request as u
+with u.urlopen(sys.argv[1]+"/api/internal/gateway/organization",timeout=5) as response:
+    assert json.load(response)["slug"]=="lan"
+""",settings["GATEWAY_ORGANIZATION_URL"])
+                probe(business, """
+import urllib.request as u,urllib.error
+try: u.urlopen("http://aithru-platform/api/internal/gateway/organization",timeout=5)
+except urllib.error.HTTPError as e: assert e.code==403
+else: raise AssertionError("business network reached private organization endpoint")
+""")
                 probe("container:"+api, """
 import sys,json,socket,urllib.request as u
 alias,ip=sys.argv[1:]
