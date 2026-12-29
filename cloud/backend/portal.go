@@ -166,11 +166,12 @@ func (c *cloud) portal(w http.ResponseWriter, r *http.Request) {
 		failure(w, 409, "STALE_SESSION", "登录已切换，请刷新页面")
 		return
 	}
-	a := c.session(binding)
+	a := c.borrow(binding)
 	if a == nil {
 		failure(w, 503, "GATEWAY_OFFLINE", "组织出口离线")
 		return
 	}
+	defer a.users.Done()
 	switch r.URL.Path {
 	case "/api/auth/session/restore", "/api/auth/refresh":
 		if r.Method != "POST" {
@@ -293,6 +294,9 @@ func (c *cloud) portal(w http.ResponseWriter, r *http.Request) {
 	}, ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
 		failure(w, 502, "GATEWAY_UNAVAILABLE", "无法通过组织出口访问 Platform")
 	}}
+	if r.Header.Get("Upgrade") != "" {
+		w = portalUpgradeWriter{ResponseWriter: w, ctx: r.Context()}
+	}
 	proxy.ServeHTTP(w, r)
 }
 

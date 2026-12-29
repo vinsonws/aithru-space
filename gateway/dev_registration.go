@@ -48,7 +48,7 @@ func (d developmentResolver) Confirm(ctx context.Context, cloud string, target c
 	return d.Resolver.Confirm(ctx, cloud, target, local)
 }
 
-func connectDevGateway(ctx context.Context, services relay.Routes) error {
+func connectDevGateway(ctx context.Context, services relay.Routes, order []string) error {
 	org := devOrg
 	if org == "" {
 		org = "devorg"
@@ -84,9 +84,12 @@ func connectDevGateway(ctx context.Context, services relay.Routes) error {
 		}
 	}()
 	cfg := cloudConfig{
-		addr: map[string]*string{"wss": &addr}, base: "https://" + addr,
+		addr: make(map[string]string), base: "https://" + addr,
 		ca:        filepath.Join(os.Getenv("SPACE_DEV_DIR"), "tls.crt"),
 		stateFile: filepath.Join(dir, "identity"), codeFile: filepath.Join(dir, "grant"),
+	}
+	if err := cfg.deriveEndpoints(); err != nil {
+		return err
 	}
 	if local := services.Resolver(); local != nil {
 		cfg.devResolver = developmentResolver{local}
@@ -99,7 +102,7 @@ func connectDevGateway(ctx context.Context, services relay.Routes) error {
 			if err := os.WriteFile(cfg.codeFile, []byte(code), 0600); err != nil {
 				return err
 			}
-			return cfg.connect(ctx, services, []string{"wss"})
+			return cfg.connect(ctx, services, order)
 		}
 		var networkError net.Error
 		var certError *tls.CertificateVerificationError

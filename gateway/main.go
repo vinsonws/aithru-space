@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -27,7 +26,7 @@ import (
 
 type cloudConfig struct {
 	devResolver         enrollment.Resolver
-	addr                map[string]*string
+	addr                map[string]string
 	cancelRotation      string
 	fixed               string
 	id, secretFile      string
@@ -35,16 +34,55 @@ type cloudConfig struct {
 	stateFile, codeFile string
 }
 
+var transportPriority = []string{"quic", "tcp", "wss"}
+
+func (c *cloudConfig) deriveEndpoints() error {
+	_, addr, err := enrollment.Endpoints(c.base)
+	if err != nil {
+		return err
+	}
+	if wss := c.addr["wss"]; wss != "" && wss != addr {
+		return errors.New("WSS endpoint must match Cloud URL")
+	}
+	for _, p := range transportPriority {
+		if c.addr[p] == "" {
+			c.addr[p] = addr
+		}
+	}
+	return nil
+}
+
+func (c cloudConfig) transportTLS(p string, cfg *tls.Config) *tls.Config {
+	if p != "tcp" {
+		return cfg
+	}
+	// Offer ALPN even for a standalone -tcp address. Legacy dedicated
+	// listeners may ignore it, but a shared web port must opt in before HELLO.
+	tcp := cfg.Clone()
+	tcp.NextProtos = []string{tunnel.ALPN}
+	if strings.EqualFold(c.addr["tcp"], c.addr["wss"]) {
+		tcp.VerifyConnection = func(state tls.ConnectionState) error {
+			if state.NegotiatedProtocol != tunnel.ALPN {
+				return errors.New("Cloud did not negotiate the TCP tunnel protocol")
+			}
+			return nil
+		}
+	}
+	return tcp
+}
+
 // The development build supplies the default when no Cloud flags are given.
-var devTunnel func(context.Context, relay.Routes) error
+var devTunnel func(context.Context, relay.Routes, []string) error
 var devCheckPlatform func(context.Context, string) error
 var devLogf = func(string, ...any) {}
 
 func run(parent context.Context) error {
-	var cloud cloudConfig
-	cloud.addr = make(map[string]*string)
-	for _, p := range []string{"quic", "tcp", "wss"} {
-		cloud.addr[p] = flag.String(p, "", "cloud "+p+" host:port")
+	cloud := cloudConfig{addr: make(map[string]string)}
+	for _, p := range transportPriority {
+		flag.Func(p, "cloud "+p+" host:port", func(addr string) error {
+			cloud.addr[p] = addr
+			return nil
+		})
 	}
 	flag.StringVar(&cloud.fixed, "transport", "auto", "auto, quic, tcp or wss")
 	flag.StringVar(&cloud.id, "credential-id", "", "registered credential ID")
@@ -81,38 +119,36 @@ func run(parent context.Context) error {
 	defer stop()
 	var endpointErr error
 	if cloud.base != "" {
-		var derived string
-		_, derived, endpointErr = enrollment.Endpoints(cloud.base)
-		if endpointErr == nil {
-			if *cloud.addr["wss"] != "" && *cloud.addr["wss"] != derived {
-				endpointErr = errors.New("WSS endpoint must match Cloud URL")
-			}
-			*cloud.addr["wss"] = derived
-			if cloud.stateFile == "" {
-				cloud.stateFile = ".cache/space-gateway/identity.json"
-			}
+		endpointErr = cloud.deriveEndpoints()
+		if cloud.stateFile == "" {
+			cloud.stateFile = ".cache/space-gateway/identity.json"
 		}
 	}
+	explicitTunnel := cloud.hasTunnelConfig()
+	autoEnroll := devTunnel != nil && !explicitTunnel && endpointErr == nil
 	var order []string
-	for _, p := range []string{"quic", "tcp", "wss"} {
-		if *cloud.addr[p] != "" && (cloud.fixed == "auto" || cloud.fixed == p) {
-			h, _, err := net.SplitHostPort(*cloud.addr[p])
+	for _, p := range transportPriority {
+		if cloud.fixed != "auto" && cloud.fixed != p {
+			continue
+		}
+		if addr := cloud.addr[p]; addr != "" {
+			h, _, err := net.SplitHostPort(addr)
 			if err != nil || h == "" {
 				return fmt.Errorf("invalid %s endpoint", p)
 			}
-			order = append(order, p)
+		} else if !autoEnroll {
+			continue
 		}
+		order = append(order, p)
 	}
 	connect := func() error {
 		if endpointErr != nil {
 			return endpointErr
 		}
+		if autoEnroll {
+			return devTunnel(ctx, services, order)
+		}
 		return cloud.connect(ctx, services, order)
-	}
-	explicitTunnel := cloud.hasTunnelConfig()
-	autoEnroll := devTunnel != nil && !explicitTunnel && endpointErr == nil
-	if autoEnroll {
-		connect = func() error { return devTunnel(ctx, services) }
 	}
 	if devTunnel != nil {
 		port := os.Getenv("SPACE_GATEWAY_DEV_PORT")
@@ -140,10 +176,10 @@ func run(parent context.Context) error {
 	if *listen != "" && *ipSite == "" && services["platform"] != nil && (devTunnel != nil || platformWeb != "") {
 		*ipSite = "platform"
 	}
-	if endpointErr == nil && len(order) == 0 && !autoEnroll && (*listen == "" || explicitTunnel) {
+	if endpointErr == nil && len(order) == 0 && (*listen == "" || explicitTunnel || cloud.fixed != "auto") {
 		return errors.New("no configured endpoint for selected transport")
 	}
-	if len(services) == 0 && (len(order) != 0 || *statusHost == "") {
+	if len(services) == 0 && (len(order) != 0 && !autoEnroll || *statusHost == "") {
 		return errors.New("supply at least one service as name=http(s)://host:port")
 	}
 	if web := config["platform"]; devCheckPlatform != nil && web != "" {
@@ -208,7 +244,7 @@ func run(parent context.Context) error {
 	if *statusHost != "" {
 		log.Printf("Gateway health %s://%s/api/health", scheme, *statusHost)
 	}
-	if len(order) != 0 || autoEnroll || endpointErr != nil {
+	if len(order) != 0 || endpointErr != nil {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -222,10 +258,8 @@ func run(parent context.Context) error {
 				log.Printf("Cloud tunnel stopped. LAN listener remains active: %v", err)
 			}
 		}()
-		if autoEnroll {
-			// Let the fresh development identity be removed before the process exits.
-			defer func() { stop(); <-done }()
-		}
+		// Let QUIC send its close frame and the dev runner remove its temporary identity.
+		defer func() { stop(); <-done }()
 	}
 	select {
 	case <-ctx.Done():
@@ -236,7 +270,7 @@ func run(parent context.Context) error {
 }
 
 func (c cloudConfig) hasTunnelConfig() bool {
-	return *c.addr["quic"] != "" || *c.addr["tcp"] != "" || *c.addr["wss"] != "" || c.fixed != "auto" ||
+	return c.addr["quic"] != "" || c.addr["tcp"] != "" || c.addr["wss"] != "" ||
 		c.id != "" || c.secretFile != "" || c.ca != "" || c.base != "" ||
 		c.stateFile != "" || c.codeFile != ""
 }
@@ -314,22 +348,29 @@ func (c cloudConfig) connect(ctx context.Context, services relay.Routes, order [
 		}
 	}
 	hello := tunnel.Message{Type: "HELLO", Version: tunnel.Version, ID: c.id, Secret: secret}
-	preferred := ""
+	endpoints := make([]relay.Endpoint, len(order))
+	for i, p := range order {
+		endpoints[i] = relay.Endpoint{Protocol: p, Address: c.addr[p], TLS: c.transportTLS(p, cfg)}
+	}
+	dial := func(index int, current *relay.Link, checkOnly bool) (*relay.Link, error) {
+		return services.Connect(ctx, endpoints[index], hello, binding, current, checkOnly)
+	}
 	delay := time.Second
 	// Give each transport one fast recovery attempt until a session stays healthy.
 	fastRetryUsed := make(map[string]bool)
 	for ctx.Err() == nil {
-		candidates := slices.Clone(order)
-		if i := slices.Index(candidates, preferred); i > 0 {
-			copy(candidates[1:i+1], candidates[:i])
-			candidates[0] = preferred
-		}
 		restartRound := false
 		var lastFailure error
-		for _, p := range candidates {
-			devLogf("Connecting to Cloud tunnel transport=%s addr=%s", p, *c.addr[p])
+		for i, p := range order {
+			devLogf("Connecting to Cloud tunnel transport=%s addr=%s", p, c.addr[p])
 			services.ConnectionState("connecting")
-			readyAt, err := services.Connect(ctx, p, *c.addr[p], cfg, hello, binding)
+			current, readyAt, err := maintainLink(order, i, dial)
+			if current != i {
+				// An upgrade follows several minutes of stable uptime.
+				clear(fastRetryUsed)
+				delay = time.Second
+				p = order[current]
+			}
 			if ctx.Err() != nil {
 				if !readyAt.IsZero() {
 					devLogf("Cloud tunnel closed transport=%s uptime=%s", p, time.Since(readyAt).Round(time.Millisecond))
@@ -365,7 +406,6 @@ func (c cloudConfig) connect(ctx context.Context, services relay.Routes, order [
 				continue
 			}
 			fastRetryUsed[p] = true
-			preferred = p
 			restartRound = true
 			break
 		}

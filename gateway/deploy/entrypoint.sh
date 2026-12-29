@@ -19,7 +19,7 @@ fi
 
 if [ -n "${GATEWAY_CLOUD_URL:-}" ]; then
   state=${GATEWAY_STATE_DIR:-/var/lib/aithru-gateway}
-  set -- "$@" -cloud-url "$GATEWAY_CLOUD_URL" -identity-file "$state/identity.json"
+  set -- "$@" -cloud-url "$GATEWAY_CLOUD_URL" -identity-file "$state/identity.json" -transport "${GATEWAY_CLOUD_TRANSPORT:-auto}"
   if [ -n "$cancel" ]; then set -- "$@" -cancel-rotation "$cancel"; fi
   if [ -n "${GATEWAY_CLOUD_QUIC:-}" ]; then set -- "$@" -quic "$GATEWAY_CLOUD_QUIC"; fi
   if [ -n "${GATEWAY_CLOUD_TCP:-}" ]; then set -- "$@" -tcp "$GATEWAY_CLOUD_TCP"; fi

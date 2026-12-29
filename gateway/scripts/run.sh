@@ -14,6 +14,7 @@ Usage: ./gateway/scripts/run.sh dev [gateway flags] [name=http(s)://upstream ...
 
 Development:
   Register a fresh Gateway with the local development Cloud on each start.
+  Try QUIC, TCP + TLS, then WSS. Use -transport quic|tcp|wss to pin one.
   SPACE_DEV_PORT and SPACE_DEV_DIR select the Cloud port and certificate directory.
   Default health URL: http://localhost/api/health
   Set GATEWAY_PLATFORM_WEB_URL to the Platform Web address (empty for registration only).

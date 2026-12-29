@@ -1,6 +1,7 @@
 """Run the shipping binaries over real loopback UDP/TCP sockets."""
 import base64
 import concurrent.futures
+import errno
 import hashlib
 import http.client
 import os
@@ -38,6 +39,14 @@ class Echo(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if self.path == "/events":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(b"data: before\n\n")
+            if self.server.release.wait(225):
+                self.wfile.write(b"data: after\n\n")
+            return
         if self.path != "/hold":
             self.send_error(404)
             return
@@ -128,12 +137,12 @@ class Fixture:
     def addr(self, p):
         return f"{HOST}:{self.ports[p]}"
 
-    def cloud(self, enabled):
+    def cloud(self, enabled, shared_addr=None):
         self.seq += 1
         args = [TMP / "cloud", "-cert", TMP / "server.crt", "-key", TMP / "server.key",
                 "-credential-id", "demo", "-secret-sha256", self.digest, "-ingress", self.addr("ingress")]
         for p in enabled:
-            args.extend(["-" + p, self.addr(p)])
+            args.extend(["-" + p, shared_addr or self.addr(p)])
         return process(args, f"cloud-{self.seq}")
 
     def gateway(self, mode, ca="server", key="valid", endpoints=None):
@@ -178,7 +187,87 @@ class Fixture:
                     assert f.result() == (200, b)
 
 
+def shared_port(ingress):
+    # A free TCP port may already be in use by a UDP service.
+    for _ in range(20):
+        with socket.socket() as tcp, socket.socket(type=socket.SOCK_DGRAM) as udp:
+            tcp.bind((HOST, 0))
+            port = tcp.getsockname()[1]
+            if port == ingress:
+                continue
+            try:
+                udp.bind((HOST, port))
+                return port
+            except OSError as e:
+                if e.errno != errno.EADDRINUSE:
+                    raise
+    raise AssertionError("no free loopback port for both TCP and UDP")
+
+
+def shared_listener(f):
+    for index, expected in enumerate(PROTOCOLS):
+        port = shared_port(f.ports["ingress"])
+        addr = f"{HOST}:{port}"
+        with f.cloud(PROTOCOLS[index:], shared_addr=addr) as (cloud, log):
+            # Do not let the first dial fall back just because Cloud is starting.
+            def listening():
+                assert cloud.poll() is None
+                with socket.socket() as probe:
+                    return probe.connect_ex((HOST, port)) == 0
+
+            until(listening)
+            for protocol in ("h2", "http/1.1"):
+                # s_client may exit nonzero on EOF after successful negotiation.
+                result = subprocess.run(["openssl", "s_client", "-connect", addr, "-alpn", protocol,
+                                         "-CAfile", TMP / "server.crt", "-verify_return_error"],
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, timeout=6)
+                assert f"ALPN protocol: {protocol}".encode() in result.stdout.splitlines()
+            with f.gateway("auto", endpoints=dict.fromkeys(PROTOCOLS, addr)):
+                f.ready(log, expected)
+                assert log.read_text().count("online credential=") == 1
+        print("PASS shared port HTTPS and automatic selection of", expected, flush=True)
+
+
+def upgrade(f):
+    from network_faults import udp_relay
+    with f.cloud(["quic", "wss"]) as (cloud, log), udp_relay((HOST, f.ports["quic"])) as (port, enable):
+        endpoints = {"quic": f"{HOST}:{port}", "wss": f.addr("wss")}
+        with f.gateway("auto", endpoints=endpoints) as (gw, gwlog):
+            f.ready(log, "wss")
+            start = time.monotonic()
+            old = re.search(r"transport=wss session=(\S+)", log.read_text())[1]
+            stream = http.client.HTTPConnection(HOST, f.ports["ingress"], timeout=230)
+            try:
+                stream.request("GET", "/proxy/echo/events", headers=HEADER)
+                response = stream.getresponse()
+                assert response.status == 200 and response.readline() == b"data: before\n"
+                enable.set()
+                print("WSS stream open, restored UDP, waiting for three 60s probes", flush=True)
+
+                def upgraded():
+                    assert cloud.poll() is None and gw.poll() is None
+                    assert f"offline session={old}" not in log.read_text()
+                    return "online transport=quic session=" in gwlog.read_text()
+
+                until(upgraded, timeout=210)
+                elapsed = time.monotonic() - start
+                assert elapsed >= 178, f"premature switch after {elapsed:.2f}s"
+                f.ready(log, "quic")
+                assert f"offline session={old}" not in log.read_text()
+                f.upstream.release.set()
+                assert response.read() == b"\ndata: after\n\n"
+            finally:
+                f.upstream.release.set()
+                stream.close()
+            until(lambda: f"offline session={old}" in log.read_text())
+            assert f.post() == (200, b"hello")
+            assert log.read_text().count("online credential=") == 2
+            print(f"PASS WSS -> QUIC in {elapsed:.2f}s, existing SSE finished before WSS closed", flush=True)
+
+
 def run(f):
+    shared_listener(f)
     for p in PROTOCOLS:
         with f.cloud([p]) as (_, log), f.gateway(p):
             f.ready(log, p)
@@ -256,8 +345,10 @@ if __name__ == "__main__":
             if sys.argv[2:] == ["--network"]:
                 from network_faults import run_faults
                 run_faults(f, until)
+            elif sys.argv[2:] == ["--upgrade"]:
+                upgrade(f)
             elif sys.argv[2:]:
-                raise SystemExit("usage: run.sh [--network]")
+                raise SystemExit("usage: run.sh [--network|--upgrade]")
             else:
                 run(f)
         finally:

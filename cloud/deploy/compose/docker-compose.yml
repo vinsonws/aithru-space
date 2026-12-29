@@ -21,6 +21,10 @@ services:
         published: "${CLOUD_HTTPS_PORT:-443}"
         host_ip: "${CLOUD_BIND_ADDRESS:-0.0.0.0}"
         protocol: tcp
+      - target: 8443
+        published: "${CLOUD_HTTPS_PORT:-443}"
+        host_ip: "${CLOUD_BIND_ADDRESS:-0.0.0.0}"
+        protocol: udp
     volumes:
       - type: bind
         source: ${CLOUD_TLS_DIR:-./tls}

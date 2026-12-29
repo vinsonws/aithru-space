@@ -1,4 +1,4 @@
-"""Local TCP fault injection. Both binaries keep running with production timers."""
+"""Local fault injection. Both binaries keep running with production timers."""
 import select
 import socket
 import socketserver
@@ -7,8 +7,42 @@ import time
 from contextlib import contextmanager
 
 
+@contextmanager
+def udp_relay(target):
+    # One Gateway probes using fresh UDP sockets. Return datagrams to its latest port.
+    with socket.socket(type=socket.SOCK_DGRAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        enabled = threading.Event()
+        stop = threading.Event()
+
+        def forward():
+            client = None
+            while not stop.is_set():
+                if not select.select([sock], [], [], 0.1)[0]:
+                    continue
+                data, source = sock.recvfrom(65535)
+                if not enabled.is_set():
+                    continue
+                if source == target:
+                    if client:
+                        sock.sendto(data, client)
+                else:
+                    client = source
+                    sock.sendto(data, target)
+
+        thread = threading.Thread(target=forward, daemon=True)
+        thread.start()
+        try:
+            yield sock.getsockname()[1], enabled
+        finally:
+            stop.set()
+            thread.join()
+
+
 class Relay(socketserver.BaseRequestHandler):
     def handle(self):
+        if self.server.refuse:
+            return
         with socket.create_connection(self.server.target, timeout=3) as upstream:
             upstream.settimeout(None)
             peers = {self.request: upstream, upstream: self.request}
@@ -34,6 +68,7 @@ def relay(target):
     with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Relay) as server:
         server.daemon_threads = True
         server.target = target
+        server.refuse = False
         server.blackhole = threading.Event()
         server.generation = 0
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -50,6 +85,19 @@ def run_faults(f, until):
     def cloud_listening():
         with socket.socket() as probe:
             return probe.connect_ex(("127.0.0.1", f.ports["tcp"])) == 0
+
+    with f.cloud(["tcp", "wss"]) as (_, log), relay(("127.0.0.1", f.ports["tcp"])) as tcp, \
+            relay(("127.0.0.1", f.ports["wss"])) as wss:
+        until(cloud_listening)
+        tcp.refuse = True
+        endpoints = {"tcp": f"127.0.0.1:{tcp.server_address[1]}", "wss": f"127.0.0.1:{wss.server_address[1]}"}
+        with f.gateway("auto", endpoints=endpoints):
+            f.ready(log, "wss")
+            tcp.refuse = False
+            wss.generation += 1
+            f.ready(log, "tcp")
+            assert log.read_text().count("transport=wss session=") == 1
+            print("PASS WSS disconnect retries higher-priority TCP first", flush=True)
 
     with f.cloud(["tcp", "wss"]) as (_, log), relay(("127.0.0.1", f.ports["tcp"])) as fault:
         until(cloud_listening)

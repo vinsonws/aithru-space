@@ -169,7 +169,7 @@ func (c *cloud) startLogin(w http.ResponseWriter, r *http.Request) {
 		failure(w, 403, "AUTHORIZATION_REQUIRED", "请检查组织授权或先退出当前登录")
 		return
 	}
-	if c.session(binding) == nil {
+	if !c.online(binding) {
 		failure(w, 503, "GATEWAY_OFFLINE", "组织出口离线")
 		return
 	}
@@ -352,11 +352,12 @@ func (c *cloud) memberLogin(w http.ResponseWriter, r *http.Request) {
 		defer stop()
 		c.db.ExecContext(release, "UPDATE login_slot SET busy_until=null WHERE browser=$1 AND attempt_id::text=$2 AND session_id IS NULL", browser, v.Attempt)
 	}()
-	a := c.session(target.Binding)
+	a := c.borrow(target.Binding)
 	if a == nil {
 		failure(w, 503, "GATEWAY_OFFLINE", "组织出口离线")
 		return
 	}
+	defer a.users.Done()
 	var login platformSession
 	body := map[string]string{"identifier": v.Identifier, "password": v.Password}
 	if v.NewPassword != "" {
@@ -506,7 +507,10 @@ func (c *cloud) memberLogout(w http.ResponseWriter, r *http.Request) {
 		setCookie(w, "org-"+code, "", -1)
 	}
 	clearMember(w)
-	a := c.session(binding)
+	a := c.borrow(binding)
+	if a != nil {
+		defer a.users.Done()
+	}
 	handle, err := openGateway(t, cookie(r, "gateway"))
 	if a == nil || err != nil || a.logout(handle, ref) != nil {
 		jsonOut(w, map[string]any{"localConfirmed": false, "code": "LOGOUT_UNCONFIRMED"})
@@ -526,11 +530,12 @@ func (c *cloud) memberMe(w http.ResponseWriter, r *http.Request) {
 		failure(w, 401, "AUTH_REQUIRED", "请重新登录组织")
 		return
 	}
-	a := c.session(target.Binding)
+	a := c.borrow(target.Binding)
 	if a == nil {
 		failure(w, 503, "GATEWAY_OFFLINE", "组织出口离线")
 		return
 	}
+	defer a.users.Done()
 	_, session, ok := c.boundPortalSession(w, r, a, t, "/api/auth/session/restore", true)
 	if !ok {
 		return

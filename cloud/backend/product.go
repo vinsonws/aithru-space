@@ -52,15 +52,21 @@ func (c *cloud) watchCredentials(ctx context.Context) {
 
 func (c *cloud) prune(ctx context.Context) {
 	c.mu.RLock()
-	snapshot := make([]*activeSession, 0, len(c.active))
-	ids := make([]string, 0, len(c.active))
+	snapshot := make([]*activeSession, 0, len(c.active)+len(c.draining))
 	for _, a := range c.active {
 		snapshot = append(snapshot, a)
-		ids = append(ids, a.identity.Credential)
+	}
+	// Revocation still applies to streams pinned to a previous transport.
+	for a := range c.draining {
+		snapshot = append(snapshot, a)
 	}
 	c.mu.RUnlock()
-	if len(ids) == 0 {
+	if len(snapshot) == 0 {
 		return
+	}
+	ids := make([]string, len(snapshot))
+	for i, a := range snapshot {
+		ids[i] = a.identity.Credential
 	}
 	check, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -75,10 +81,10 @@ func (c *cloud) prune(ctx context.Context) {
 	}
 }
 
-func (c *cloud) session(binding string) *activeSession {
+func (c *cloud) online(binding string) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.active[binding]
+	return c.active[binding] != nil
 }
 
 func jsonOut(w http.ResponseWriter, v any) {
@@ -136,7 +142,7 @@ func appError(w http.ResponseWriter, err error) {
 
 func (c *cloud) mountProduct(top *http.ServeMux) {
 	mux := http.NewServeMux()
-	index := template.Must(template.ParseFS(web.Files, "index.html"))
+	index := template.Must(template.ParseFS(web.Files, "index.html", "home.html"))
 	assets, _ := fs.Sub(web.Files, "assets")
 	mux.Handle("GET /static/space/", http.StripPrefix("/static/space/", http.FileServer(http.FS(assets))))
 	loginpage.Mount(mux, true)
@@ -447,7 +453,7 @@ func (c *cloud) adminState(w http.ResponseWriter, r *http.Request) {
 func (c *cloud) adminSessions(w http.ResponseWriter, r *http.Request) {
 	var sessions json.RawMessage
 	err := c.db.QueryRowContext(r.Context(), `SELECT coalesce(json_agg(row_to_json(x) ORDER BY x.expires_at DESC),'[]') FROM (
-        SELECT s.id,s.grant_id,s.expires_at,(SELECT created_at FROM browser_grant WHERE id=s.grant_id) AS added_at FROM remote_session s JOIN gateway_binding b ON b.id=s.binding_id
+        SELECT s.id,s.grant_id,s.temporary,s.expires_at,(SELECT created_at FROM browser_grant WHERE id=s.grant_id) AS added_at FROM remote_session s JOIN gateway_binding b ON b.id=s.binding_id
         JOIN organization o ON o.id=b.org_id WHERE o.org_code=$1 AND o.enabled AND b.state='active'
         AND s.revoked_at IS NULL AND s.expires_at>now()) x`, r.URL.Query().Get("org")).Scan(&sessions)
 	if err != nil {
@@ -459,16 +465,46 @@ func (c *cloud) adminSessions(w http.ResponseWriter, r *http.Request) {
 
 func (c *cloud) adminEvents(w http.ResponseWriter, r *http.Request) {
 	params := r.URL.Query()
+	category := params.Get("category")
+	hours, ok := map[string]int{"": 0, "24": 24, "168": 168, "720": 720}[params.Get("hours")]
+	if !ok || (category != "" && category != "connection" && category != "credential" && category != "management") {
+		failure(w, 400, "INVALID_REQUEST", "接入记录筛选条件有误")
+		return
+	}
+	// Only the organization and binding scope the 24-hour summary. Inline
+	// scope so each branch can use its own time range and pagination limit.
+	const query = `WITH scope AS NOT MATERIALIZED (
+		SELECT e.id,e.occurred_at,o.org_code org,e.action,e.actor_id,e.target_id target,
+			CASE WHEN e.action IN ('gateway.online','gateway.disconnected') THEN 'connection'
+				WHEN e.action IN ('grant.activate','grant.rotate','enroll.activate','enroll.rotate',
+					'credential.rotated','revoke-grant','revoke-credential') THEN 'credential'
+				ELSE 'management' END category
+		FROM audit_event e LEFT JOIN organization o ON o.id=e.org_id
+		WHERE ($1='' OR o.org_code=$1) AND ($3='' OR e.binding_id=nullif($3,'')::uuid)
+	), summary AS (
+		SELECT count(*) AS total,
+			count(*) FILTER (WHERE action='gateway.online') AS connects,
+			count(*) FILTER (WHERE action='gateway.disconnected') AS disconnects,
+			count(*) FILTER (WHERE category='credential') AS credentials,
+			count(*) FILTER (WHERE category='management') AS management
+		FROM scope WHERE occurred_at >= now()-interval '24 hours'
+	), page AS (
+		SELECT * FROM scope
+		WHERE ($4='' OR category=$4)
+			AND ($5::int=0 OR occurred_at >= now()-$5::int*interval '1 hour')
+			AND ($2='' OR (occurred_at,id) < (SELECT occurred_at,id FROM audit_event WHERE id=nullif($2,'')::uuid))
+		ORDER BY occurred_at DESC,id DESC LIMIT 51
+	), items AS (
+		SELECT p.id,p.occurred_at,p.org,p.action,coalesce(a.login_name,p.actor_id) actor,p.target
+		FROM page p LEFT JOIN cloud_admin a ON a.id::text=p.actor_id
+		ORDER BY p.occurred_at DESC,p.id DESC LIMIT 50
+	)
+	SELECT jsonb_build_object('events',coalesce(jsonb_agg(items ORDER BY occurred_at DESC,id DESC),'[]'),
+		'more',(SELECT count(*)>50 FROM page))
+		|| CASE WHEN $2='' THEN (SELECT jsonb_build_object('summary',summary) FROM summary) ELSE '{}'::jsonb END
+	FROM items`
 	var page json.RawMessage
-	err := c.db.QueryRowContext(r.Context(), `WITH page AS (
-        SELECT e.id,e.occurred_at,o.org_code org,e.action,coalesce(a.login_name,e.actor_id) actor,e.target_id target
-        FROM audit_event e LEFT JOIN organization o ON o.id=e.org_id LEFT JOIN cloud_admin a ON a.id::text=e.actor_id
-        WHERE ($1='' OR o.org_code=$1) AND ($3='' OR e.binding_id=nullif($3,'')::uuid) AND ($2='' OR (e.occurred_at,e.id) <
-          (SELECT occurred_at,id FROM audit_event WHERE id=nullif($2,'')::uuid))
-        ORDER BY e.occurred_at DESC,e.id DESC LIMIT 51
-    ), items AS (SELECT * FROM page ORDER BY occurred_at DESC,id DESC LIMIT 50)
-    SELECT json_build_object('events',coalesce(json_agg(row_to_json(items) ORDER BY occurred_at DESC,id DESC),'[]'),
-        'more',(SELECT count(*)>50 FROM page)) FROM items`, params.Get("org"), params.Get("before"), params.Get("binding")).Scan(&page)
+	err := c.db.QueryRowContext(r.Context(), query, params.Get("org"), params.Get("before"), params.Get("binding"), category, hours).Scan(&page)
 	if err != nil {
 		appError(w, err)
 		return

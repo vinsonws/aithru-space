@@ -14,7 +14,13 @@ Cloud 与 Gateway 沿用原有握手版本 `1`，按当前接口配套构建和�
 | `POST /api/gateway/verify` | 提交持久化候选的 `ID` 与 `Secret`。凭证有效时返回和注册相同的归属字段。不能凭已消费的码或单独的凭证 ID 查询组织 |
 | `POST /api/gateway/rotation` | 原凭证 `ID`、`Secret`、`Binding` 及 `CandidateID`、`CandidateSecret`、`GrantDigest`、`Cancel`。核对候选，主动取消仅可恢复仍有效的原身份 |
 
-设备请求按来源限流。兑换冲突或授权失效返回通用拒绝，不披露组织。不得向其他来源转发设备凭据。重启后根据已登记的凭证握手，核对 Cloud 返回的绑定，标准部署按 HTTPS 主机和端口连接 WSS `/tunnel`。设备注册码和浏览器组织添加码用途独立。
+设备请求按来源限流。兑换冲突或授权失效返回通用拒绝，不披露组织。不得向其他来源转发设备凭据。重启后根据已登记的凭证握手，核对 Cloud 返回的绑定。设备注册码和浏览器组织添加码用途独立。
+
+标准部署从 `-cloud-url` 推导主机和端口号，每轮按 QUIC（UDP）、TCP + TLS、WSS（`/tunnel`）尝试。QUIC 与共享 TCP 入口的原生隧道使用 ALPN `aithru-tunnel/1`。共享 TCP 入口未协商出该协议时，Gateway 跳过原生握手，尝试 WSS。证书或设备身份被拒时停止。可用 `-quic`、`-tcp` 覆盖独立地址，或用 `-transport quic|tcp|wss` 固定一种协议。Gateway 的内网管理接口 `GET /internal/cloud/status` 通过 `configuredTransports` 返回候选顺序，在线时另有 `currentTransport`。
+
+自动回切沿用握手版本 1。只有当前连接的 `READY` 带有 `canUpgrade: true` 且存在更高优先级候选时，Gateway 才每 60 秒按序探测。候选连接发送 `PROBE`，携带设备凭证和指向当前会话 ID 的 `previous`。前两次收到有效 `READY` 后关闭候选连接。同一协议连续第三次成功时，在该连接上发送 `READY_ACK`，收到 `PUBLISHED` 后更新 `currentTransport`。失败只重置该协议的计数。
+
+Cloud 按绑定串行处理发布和断开。回切时再次核对凭证、原会话和协议优先级，只切换新请求的路由。旧隧道保留已分配的请求和权限检查，最后一个请求结束后关闭。探测和回切均不增加设备上线、离线次数。详见[回切握手与处理边界](../features/todo/gateway-tunnel/README.md#高优先级协议恢复后的自动回切)。
 
 ## 内网组织识别
 
@@ -70,7 +76,7 @@ Platform 保护添加码原文，只发校验摘要。Cloud 按组织串行提�
 
 - 入口通过受信链路写入 `X-Space-Entry`。Cloud 传 `X-Space-Session` 和 `X-Space-Binding`。仅 Gateway 向 Platform 添加 `X-Space-Local-Org-Id`。Gateway 过滤浏览器伪造的身份头，Platform 校验会话、入口和组织。业务侧使用经 Platform 核验的本地身份。
 - `GET /api/internal/gateway/apps` 返回 `{"complete":true,"count":0,"apps":[]}` 表示撤下全部。批次不完整暂停发现，完整批次中可定位到键的异常仅影响该键。已发布连接采用 READY、READY_ACK、PUBLISHED 顺序。
-- 本地验证可设置 `SPACE_TEST_DATABASE_URL` 指向有建 schema 权限的专用 PostgreSQL 测试库，运行 `go test -race ./cloud/... ./gateway/... ./shared/...`。测试创建独立 schema 并清理。不设置时跳过数据库并发用例。另运行 `python3 tests/access/integration.py`、`./tests/tunnel/run.sh` 和 `./tests/tunnel/run.sh --network`。
+- 本地验证可设置 `SPACE_TEST_DATABASE_URL` 指向有建 schema 权限的专用 PostgreSQL 测试库，运行 `go test -race ./cloud/... ./gateway/... ./shared/...`。测试创建独立 schema 并清理。不设置时跳过数据库并发用例。另运行 `python3 tests/access/integration.py`、`./tests/tunnel/run.sh`、`./tests/tunnel/run.sh --network` 和 `./tests/tunnel/run.sh --upgrade`。
 
 ## 接入契约补充
 

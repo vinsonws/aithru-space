@@ -37,19 +37,28 @@ type activeSession struct {
 	transport *tunnel.HTTPTransport
 	slots     chan struct{}
 	waiters   chan struct{}
+	users     sync.WaitGroup
 }
 
 type cloud struct {
-	traffic    transfers
-	requests   streams
-	publicURL  *url.URL
-	credential string
-	digest     []byte
-	mu         sync.RWMutex
-	active     map[string]*activeSession
-	db         *access.Store
-	generation atomic.Uint64
-	published  map[string]uint64
+	traffic      transfers
+	requests     streams
+	publicURL    *url.URL
+	credential   string
+	digest       []byte
+	mu           sync.RWMutex
+	active       map[string]*activeSession
+	draining     map[*activeSession]struct{}
+	db           *access.Store
+	generation   atomic.Uint64
+	publications map[string]*publication
+}
+
+func (c *cloud) acceptTCP(conn *tls.Conn) {
+	s, err := tunnel.Mux(conn, false)
+	if err == nil {
+		c.accept(s, "tcp")
+	}
 }
 
 func (c *cloud) accept(s tunnel.Session, protocol string) {
@@ -69,7 +78,8 @@ func (c *cloud) accept(s tunnel.Session, protocol string) {
 	}
 	identity := access.Identity{Credential: hello.ID}
 	authorized := false
-	if hello.Type == "HELLO" && hello.Version == tunnel.Version {
+	probe := hello.Type == "PROBE" && hello.Previous != ""
+	if (hello.Type == "HELLO" && hello.Previous == "" || probe) && hello.Version == tunnel.Version {
 		if c.db != nil {
 			identity, err = c.db.Authenticate(ctx, hello.ID, hello.Secret)
 			if errors.Is(err, access.ErrPaused) {
@@ -96,63 +106,45 @@ func (c *cloud) accept(s tunnel.Session, protocol string) {
 		protocol: protocol, identity: identity, conn: s, id: rand.Text(), gen: c.generation.Add(1),
 		slots: make(chan struct{}, 96), waiters: make(chan struct{}, 32),
 	}
-	if err := tunnel.Write(ctrl, tunnel.Message{Type: "READY", ID: a.id, Service: identity.Binding}); err != nil {
+	if probe {
+		c.mu.RLock()
+		ok := a.canReplace(c.active[identity.Binding], hello.Previous)
+		c.mu.RUnlock()
+		if !ok {
+			return
+		}
+	}
+	if err := tunnel.Write(ctrl, tunnel.Message{Type: "READY", ID: a.id, Service: identity.Binding, CanUpgrade: true}); err != nil {
 		return
 	}
 	ack, err := tunnel.Read(ctrl)
 	if err != nil || ack.Type != "READY_ACK" || ack.ID != a.id {
 		return
 	}
-	ctrl.SetDeadline(time.Time{})
 	a.transport = tunnel.NewHTTPTransport(&http.Transport{
 		DialContext: a.dial, DisableCompression: true,
 		MaxIdleConns: 16, MaxIdleConnsPerHost: 4,
 		IdleConnTimeout: 30 * time.Second, ResponseHeaderTimeout: 65 * time.Second,
 	})
-	c.mu.Lock()
-	if a.gen <= c.published[identity.Binding] || (c.db != nil && c.db.Ready(ctx, identity) != nil) {
-		c.mu.Unlock()
+	if !c.publish(ctx, a, ctrl, hello.Previous) {
 		return
 	}
-	old := c.active[identity.Binding]
-	c.active[identity.Binding] = a
-	c.published[identity.Binding] = a.gen
-	c.mu.Unlock()
-	if old != nil {
-		old.transport.CloseIdleConnections()
-		if c.db != nil {
-			old.conn.Close()
-		} else {
-			time.AfterFunc(30*time.Second, func() { old.conn.Close() })
-		}
+	// A normal login commits credential rotation and the online event, so a
+	// failed delivery must also record a disconnect for that session.
+	if c.db != nil && !probe && c.sendPublished(ctrl, a) != nil {
+		c.removeActive(a)
+		a.transport.CloseIdleConnections()
+		return
 	}
+	ctrl.SetDeadline(time.Time{})
 	log.Printf("online credential=%s transport=%s session=%s", identity.Credential, protocol, a.id)
 	if c.db != nil {
-		if tunnel.Write(ctrl, tunnel.Message{Type: "PUBLISHED", ID: a.id, Service: c.publicURL.String()}) != nil {
-			c.removeActive(a)
-			return
-		}
 		go c.management(a)
 	}
 	tunnel.PingLoop(ctrl)
 	c.removeActive(a)
 	a.transport.CloseIdleConnections()
 	log.Printf("offline session=%s", a.id)
-}
-
-func (c *cloud) removeActive(a *activeSession) {
-	c.mu.Lock()
-	if c.active[a.identity.Binding] == a {
-		delete(c.active, a.identity.Binding)
-		if c.db != nil {
-			record, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			if err := c.db.Disconnected(record, a.identity); err != nil {
-				log.Printf("could not record gateway disconnect (%T)", err)
-			}
-			cancel()
-		}
-	}
-	c.mu.Unlock()
 }
 
 var errBusy = errors.New("gateway stream capacity reached")
@@ -242,13 +234,12 @@ func (c *cloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	c.mu.RLock()
-	a := c.active[""]
-	c.mu.RUnlock()
+	a := c.borrow("")
 	if a == nil {
 		http.Error(w, "gateway_offline", 503)
 		return
 	}
+	defer a.users.Done()
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(req *httputil.ProxyRequest) {
 			req.Out.URL.Scheme = "http"
@@ -280,7 +271,7 @@ func run() error {
 	sum := flag.String("secret-sha256", "", "hex SHA-256 of the raw 32-byte gateway secret")
 	ingress := flag.String("ingress", "127.0.0.1:9080", "loopback HTTP test ingress")
 	quicAddr := flag.String("quic", "", "QUIC listen address (UDP)")
-	tcpAddr := flag.String("tcp", "", "TLS listen address (TCP)")
+	tcpAddr := flag.String("tcp", "", "TLS listen address (same as -wss to share via ALPN)")
 	wsAddr := flag.String("wss", "", "WSS listen address (TCP)")
 	flag.Parse()
 	host, _, err := net.SplitHostPort(*ingress)
@@ -306,7 +297,7 @@ func run() error {
 		pair, err := tls.LoadX509KeyPair(*cert, *key)
 		return &pair, err
 	}, MinVersion: tls.VersionTLS13}
-	c := &cloud{credential: *id, digest: digest, active: map[string]*activeSession{}, published: map[string]uint64{}}
+	c := &cloud{credential: *id, digest: digest, active: map[string]*activeSession{}}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if dsn != "" {
@@ -346,7 +337,7 @@ func run() error {
 			}
 		}()
 	}
-	if *tcpAddr != "" {
+	if *tcpAddr != "" && *tcpAddr != *wsAddr {
 		l, err := tls.Listen("tcp", *tcpAddr, cfg)
 		if err != nil {
 			return err
@@ -362,14 +353,12 @@ func run() error {
 				go func() {
 					hctx, cancel := context.WithTimeout(ctx, tunnel.HandshakeTimeout)
 					defer cancel()
-					if err := conn.(*tls.Conn).HandshakeContext(hctx); err != nil {
+					tlsConn := conn.(*tls.Conn)
+					if err := tlsConn.HandshakeContext(hctx); err != nil {
 						conn.Close()
 						return
 					}
-					s, err := tunnel.Mux(conn, false)
-					if err == nil {
-						c.accept(s, "tcp")
-					}
+					c.acceptTCP(tlsConn)
 				}()
 			}
 		}()
@@ -393,7 +382,20 @@ func run() error {
 		if c.db != nil {
 			handler = c.siteHandler(mux)
 		}
-		ws := &http.Server{Addr: *wsAddr, Handler: handler, TLSConfig: cfg, ReadHeaderTimeout: tunnel.HandshakeTimeout}
+		// ServeTLS adds HTTP ALPN entries. Keep the dedicated TCP listener independent.
+		ws := &http.Server{Addr: *wsAddr, Handler: handler, TLSConfig: cfg.Clone(), ReadHeaderTimeout: tunnel.HandshakeTimeout}
+		if *tcpAddr == *wsAddr {
+			// A custom TLSNextProto map disables automatic HTTP/2 unless explicitly enabled.
+			ws.Protocols = new(http.Protocols)
+			ws.Protocols.SetHTTP1(true)
+			ws.Protocols.SetHTTP2(true)
+			ws.TLSConfig.NextProtos = []string{tunnel.ALPN}
+			ws.TLSNextProto = map[string]func(*http.Server, *tls.Conn, http.Handler){
+				tunnel.ALPN: func(_ *http.Server, conn *tls.Conn, _ http.Handler) {
+					c.acceptTCP(conn)
+				},
+			}
+		}
 		defer ws.Close()
 		listener, err := net.Listen("tcp", ws.Addr)
 		if err != nil {

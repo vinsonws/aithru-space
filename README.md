@@ -21,7 +21,7 @@ chmod 600 cloud/deploy/compose/.env
 ./cloud/scripts/run.sh up
 ```
 
-默认发布 TCP 443，HTTPS 与 WSS 共用此入口。用 `https://<域名>/admin/login` 验证首次登录。保存好管理员密码后清空环境文件中的 `SPACE_ADMIN_PASSWORD` 并再次运行 `up`。`./cloud/scripts/run.sh down` 停止服务并保留数据库卷。外部 PostgreSQL、TLS 文件权限和备份见[首次部署 Cloud](docs/manual/space-local-registration.md#首次部署-cloud)。
+默认同时发布 UDP 443 和 TCP 443。QUIC 使用 UDP，原生 TCP + TLS、HTTPS 和 WSS 共用 TCP。用 `https://<域名>/admin/login` 验证首次登录。保存好管理员密码后清空环境文件中的 `SPACE_ADMIN_PASSWORD` 并再次运行 `up`。`./cloud/scripts/run.sh down` 停止服务并保留数据库卷。外部 PostgreSQL、TLS 文件权限和备份见[首次部署 Cloud](docs/manual/space-local-registration.md#首次部署-cloud)。
 
 ## 本地运行 Space
 
@@ -50,7 +50,9 @@ cp gateway/deploy/compose/.env.example gateway/deploy/compose/.env
 
 启用管理功能时先启动 Platform Compose，创建 `aithru-platform` 和 `aithru-space-management` 网络。确认已有配置的基础设施网络。Platform 在专用网络注册 `aithru-space-platform`，Gateway 按此别名校验管理请求的 TCP 来源。启动脚本仅在确认专用管理网络为内部网络后加载管理配置。缺少它时，已有业务网络仍能提供局域网访问，补齐网络后重新运行 Gateway 的启动脚本。
 
-**接入 Cloud 只需 HTTPS 地址和一次性注册码。** 已有部署先原库升级 Platform，保留密钥和组织。Gateway 自动读取内网组织，标识不一致或更换设备时由内网组织管理员在“公网访问”确认。在 Cloud 的“组织管理”选择公网组织，点击“生成 Gateway 注册码”。在 Gateway 环境文件中设置 `GATEWAY_CLOUD_URL`，按[持久身份注册](docs/manual/space-local-registration.md#手动授权和持久身份注册)将注册码放入私有文件 `gateway/deploy/compose/state/registration-code`（0600）。仅用内网时将地址留空。自签证书另放受信任的公开证书 `state/ca.pem`。Gateway 自动获取组织标识并推导 WSS。保留整个身份目录，后续启动无需注册码。请在组织详情确认在线，LAN 健康检查仅反映本地入口。
+**接入 Cloud 只需 HTTPS 地址和一次性注册码。** 已有部署先原库升级 Platform，保留密钥和组织。Gateway 自动读取内网组织，标识不一致或更换设备时由内网组织管理员在“公网访问”确认。在 Cloud 的“组织管理”选择公网组织，点击“生成 Gateway 注册码”。在 Gateway 环境文件中设置 `GATEWAY_CLOUD_URL`，按[持久身份注册](docs/manual/space-local-registration.md#手动授权和持久身份注册)将注册码放入私有文件 `gateway/deploy/compose/state/registration-code`（0600）。仅用内网时将地址留空。自签证书另放受信任的公开证书 `state/ca.pem`。Gateway 自动获取组织标识，并从 HTTPS 地址推导三种隧道的主机和端口。保留整个身份目录，后续启动无需注册码。请在组织详情确认在线，LAN 健康检查仅反映本地入口。
+
+Gateway 首次连接和断线后每轮按 **QUIC → TCP + TLS → WSS** 尝试。自动模式下，每 60 秒探测优先级更高的协议，连续成功 3 次后切换新请求，已有请求和长连接可在原隧道上继续。使用 QUIC 需放通 Cloud 的同号 UDP 端口。仅支持 HTTPS 和 WebSocket 的代理可通过 WSS 接入。专用端点、固定协议和排查方法见[隧道连接与回退](docs/manual/space-local-registration.md#隧道连接与回退)。
 
 ## 运行开发 Gateway
 
@@ -60,7 +62,7 @@ cp gateway/deploy/compose/.env.example gateway/deploy/compose/.env
 ./gateway/scripts/run.sh dev
 ```
 
-联调 Platform 时开发组织默认沿用本地短标识，空上游测试使用 `devorg`，仅开发模式用 `-org` 选择后台签发注册码的测试组织。不必查询或传入 Platform 内部组织 ID。Gateway 每次启动都会注册新出口并接替同组织的旧出口，使用新凭证建立 WSS 隧道。终端显示 Cloud 返回的组织和绑定编号；出现 `online transport=wss` 后，可在 Cloud 管理后台按该 org 查看在线出口。仅测试设备注册时可运行 `GATEWAY_PLATFORM_WEB_URL='' ./gateway/scripts/run.sh dev`。联调成员登录时可指定 Platform 上游地址，见[开发模式自动注册](docs/manual/space-local-registration.md#开发模式自动注册)。
+联调 Platform 时开发组织默认沿用本地短标识，空上游测试使用 `devorg`，仅开发模式用 `-org` 选择后台签发注册码的测试组织。不必查询或传入 Platform 内部组织 ID。Gateway 每次启动都会注册新出口并接替同组织的旧出口，使用新凭证按上述顺序建立隧道。终端显示 Cloud 返回的组织和绑定编号。出现 `online transport=quic`、`online transport=tcp` 或 `online transport=wss` 后，可在 Cloud 管理后台按该 org 查看在线出口。仅测试设备注册时可运行 `GATEWAY_PLATFORM_WEB_URL='' ./gateway/scripts/run.sh dev`。联调成员登录时可指定 Platform 上游地址，见[开发模式自动注册](docs/manual/space-local-registration.md#开发模式自动注册)。
 
 [滚动登录](docs/features/current/rolling-login/README.md)在本版使用 Platform V24、配套工作台和 Gateway。Cloud 和 Gateway 沿用原隧道协议，需配套部署。Cloud 只使用一份建库脚本，请准备独立空库并保留旧开发库。成员会话默认在最后一次获准的前台交互后 30 天到期。恢复原登录需保留浏览器 Cookie、Platform 数据库以及公网入口原有的出口绑定。开发模式自动替换出口时，原公网登录失效。
 
@@ -100,7 +102,9 @@ curl --noproxy '*' --resolve demo.localhost:80:127.0.0.1 http://demo.localhost/
 
 需要 Go（版本见 [cloud/go.mod](cloud/go.mod) 和 [gateway/go.mod](gateway/go.mod)）、Python 3.9+ 和 OpenSSL。脚本在本机回环地址启动两个真实程序与 HTTP 回显服务，生成临时证书及一组设备凭证，结束后清理。使用 `GOFLAGS=-race ./tests/tunnel/run.sh` 可在相同场景启用 Go 竞态检测。
 
-运行 `./tests/tunnel/run.sh --network` 可单独验证网络故障恢复。脚本先连续切断两次已就绪的 TCP 隧道，检查 WSS 能否接手业务，再让 TCP 连接保持打开但停止转发数据，检查 cloud 何时将 gateway 标为离线。恢复转发后，以首个成功的 API 回显确认恢复。测试沿用实际心跳超时。
+运行 `./tests/tunnel/run.sh --network` 可单独验证网络故障恢复。脚本验证 WSS 断开后能否重新选用已恢复的 TCP + TLS，再连续切断两次 TCP 隧道，检查 WSS 能否接手业务。最后让 TCP 连接保持打开但停止转发数据，检查 Cloud 何时将 Gateway 标为离线。恢复转发后，以首个成功的 API 回显确认恢复。测试沿用实际心跳超时。
+
+运行 `./tests/tunnel/run.sh --upgrade` 可验证自动回切，耗时约 3 分钟。脚本在 WSS 上保持一条 SSE 事件流，恢复 UDP 后等待三轮探测，检查 QUIC 接手新请求、原事件流继续接收数据，以及 WSS 在流结束后释放。
 
 ### 手动运行
 

@@ -347,14 +347,15 @@ def suite():
         upstream.reports_url = f"http://127.0.0.1:{reports.server_port}"
         runs = [
             ([], "devorg", None),
-            ([], "devorg", None),
+            (["-transport", "wss"], "devorg", None),
             (["-org", "new-east"], "new-east", new_org["id"]),
-            (["-org", "east-lab", platform], "east-lab", "local-east"),
+            (["-org", "east-lab", "-transport", "tcp", platform], "east-lab", "local-east"),
             (["-org", "east-lab", platform], "east-lab", "local-east"),
         ]
         binding_ids = set()
         credentials = set()
         for attempt, (args, org, local_org) in enumerate(runs):
+            expected_transport = args[args.index("-transport") + 1] if "-transport" in args else "quic"
             upstream.org_id = local_org
             upstream.slug = org
             label = f"auto-gateway-{attempt}"
@@ -369,6 +370,7 @@ def suite():
                     for binding in row["bindings"]:
                         key = snapshot["online"].get(binding["id"])
                         if key and binding["state"] == "active" and key in binding["credentials"]:
+                            assert snapshot["protocols"][binding["id"]] == expected_transport
                             assert "local_org" not in binding
                             assert "gateway" not in binding
                             return binding["id"], key
@@ -446,7 +448,7 @@ def suite():
             run_log = (tmp / (label + ".log")).read_text()
             assert "local_org=" not in run_log
             for event in ( "Cloud issued a one-time registration code", "Device identity ready",
-                          "online transport=wss", "Received Ctrl-C (SIGINT)", "Cloud tunnel closed",
+                          "online transport=" + expected_transport, "Received Ctrl-C (SIGINT)", "Cloud tunnel closed",
                           "Removed temporary development identity files", "LAN listener closed", "Gateway exited"):
                 assert event in run_log, event
             if local_org:
@@ -510,10 +512,12 @@ def suite():
         stack.callback(west_api.server_close);stack.callback(west_api.shutdown)
         binary=tmp/"gateway"
         subprocess.run(["go","build","-o",binary,"."],cwd=ROOT/"gateway",check=True)
-        def gateway(exit_id,code=None,org="east"):
+        def gateway(exit_id,code=None,org="east",transport=None):
             identity=tmp/(exit_id+".json")
             args=[binary,"-cloud-url",origin,"-identity-file",identity,
                   "-ca",tmp/"trust.crt"]
+            if transport:
+                args.extend(["-transport",transport])
             if code:
                 cf=tmp/(exit_id+".code");cf.write_text(code);cf.chmod(0o600)
                 args.extend(["-registration-code-file",cf])
@@ -545,8 +549,19 @@ def suite():
                 key=json.loads(identity.read_text())
                 if code and key["GrantDigest"] != hashlib.sha256(base64.urlsafe_b64decode(code+'=')).hexdigest():
                     return False
-                return key if key["ID"] in state()["online"].values() else False
+                snapshot=state()
+                if key["ID"] not in snapshot["online"].values(): return False
+                assert snapshot["protocols"][key["Binding"]] == (transport or "quic")
+                return key
             key=until(ready)
+            if exit_id=="east-new":
+                def diagnostics():
+                    with internal.open("http://"+addr+"/internal/cloud/status",timeout=3) as response:
+                        status=json.load(response)
+                    return status if status["online"] else None
+                status=until(diagnostics)
+                assert status["configuredTransports"]==["quic","tcp","wss"]
+                assert status["currentTransport"]=="quic"
             assert identity.stat().st_mode & 0o077 == 0
             assert key["Org"]==org and key["Binding"]==active(org)["id"]
             assert "Gateway" not in key and (not code or not cf.exists())
@@ -561,7 +576,7 @@ def suite():
         identity=tmp/"east-original.json"
         identity.write_text(json.dumps(key))
         identity.rename(tmp/"east-original.json.pending")
-        proc,recovered=gateway("east-original",first)
+        proc,recovered=gateway("east-original",first,transport="tcp")
         assert recovered["ID"]==key["ID"] and len(active("east")["credentials"])==1
         stop(proc);proc,key2=gateway("east-original")
         assert key2["ID"]==key["ID"] and active("east")["id"]==bind
@@ -586,7 +601,7 @@ def suite():
         assert me["org"]=="east" and me["apps"]==[{"appName":"云盘"}]
         req(member,"/api/admin/state",want=401)
         create_org("west")
-        _,west=gateway("west-gw",grant("west"),org="west")
+        _,west=gateway("west-gw",grant("west"),org="west",transport="wss")
         assert west["ID"] in state()["online"].values() and key["ID"] in state()["online"].values()
         outsider=browser()
         login_member(outsider,"west",403)
@@ -602,7 +617,8 @@ def suite():
         renamed = req(member, "/api/auth/me")
         assert renamed["orgId"] == me["orgId"] and renamed["name"] == "东区运营"
         (original,) = req(admin, sessions_url)
-        assert set(original) == {"id","grant_id","expires_at","added_at"}
+        assert set(original) == {"id","grant_id","temporary","expires_at","added_at"}
+        assert original["temporary"] is False
         other = browser()
         req(other, "/api/auth/start", {"OrgName": " 东区运营 "}, 400)
         create_org("east-namesake", "东区运营")
@@ -638,6 +654,9 @@ def suite():
             assert upstream.disconnected.wait(5), "revoked upstream still active"
             assert upstream.socket_closed.wait(max(0,5-(time.monotonic()-start))), "revoked WebSocket still active"
             assert not ws.read(1)
+            # A revoked peer may keep its end of the TCP socket open. It must
+            # not pin the old tunnel while Cloud waits for a second EOF.
+            until(lambda: all(not x["active"] for x in req(admin, "/api/admin/state?org=east")["traffic"].values()), seconds=4)
             elapsed=time.monotonic()-start
             assert elapsed<5,elapsed
         with member.open(Request(origin+"/space/api/portal/transfer", headers={"Range":"bytes=2-5","If-Range":'"v1"'}),timeout=5) as download:
@@ -659,6 +678,13 @@ def suite():
         next_page = req(admin, "/api/admin/events?org=north&before=" + first_page["events"][-1]["id"])
         assert next_page["events"] and not next_page["more"]
         assert not {e["id"] for e in first_page["events"]}.intersection(e["id"] for e in next_page["events"])
+        assert "summary" not in next_page
+        # The credentials are behind 51 newer renames. Filter before limiting the page.
+        credentials = req(admin, "/api/admin/events?org=north&category=credential&hours=24")
+        assert {e["action"] for e in credentials["events"]} == {"grant.activate", "enroll.activate"}
+        assert credentials["summary"] == first_page["summary"]
+        assert credentials["summary"]["total"] == 50 + len(next_page["events"])
+        assert credentials["summary"]["credentials"] == 2 and credentials["summary"]["management"] == 52
         scope = "/api/admin/metrics?org=east"
         req(member, scope, want=401)
         req(admin, "/admin/orgs/unknown-org", want=404)
@@ -676,12 +702,18 @@ def suite():
         historical = req(admin, scope)
         assert historical["disconnects"] == metrics["disconnects"]
         assert sum(d["disconnects"] for d in historical["days"]) == 1 + sum(d["disconnects"] for d in metrics["days"])
+        connections = events_url + "&binding=" + bind + "&category=connection&hours="
+        day, week = req(admin, connections + "24"), req(admin, connections + "168")
+        assert day["summary"] == week["summary"]
+        assert day["summary"]["disconnects"] == metrics["disconnects"]
+        assert len(week["events"]) == 1 + len(day["events"])
+        assert all(e["action"] in {"gateway.online", "gateway.disconnected"} for e in week["events"])
         assert req(admin, "/api/admin/metrics")["connects"] > metrics["connects"]
         assert not req(admin, "/api/admin/events?org=west&binding=" + bind)["events"]
         print("PASS scoped organization details, connection counters and seven-day history")
         print("PASS admin rename, isolated session revocation and filtered audit pagination")
         print("PASS simultaneous org tunnels and local member isolation")
-        print("PASS persisted gateway identity, reconnect and member authentication over WSS")
+        print("PASS persisted gateway identity, shared-port TCP, default QUIC and pinned WSS")
 
         # Cloud reloads a renewed server leaf. Both clients still trust only the original CA.
         renew_leaf()
@@ -748,6 +780,7 @@ def suite():
         upstream.restore_failure=None
         temporary = browser()
         login_member(temporary,"east",temporary=True)
+        assert any(s["temporary"] for s in req(admin, sessions_url))
         req(admin,"/api/admin/change",{"Org":"east","Action":"revoke-credential","ID":newer["ID"]},204)
         until(lambda:newer["ID"] not in state()["online"].values())
         until(lambda:"Cloud tunnel stopped" in (tmp/"east-new.log").read_text())

@@ -60,6 +60,7 @@ SPACE_ADMIN_PASSWORD='{password if initial else ""}'
         cloud = container("cloud")
         assert not docker("port", container("postgres"))
         assert docker("port", cloud, "8443/tcp").startswith("127.0.0.1:")
+        assert docker("port", cloud, "8443/udp").startswith("127.0.0.1:")
         curl = ["exec", "-i", cloud, "curl", "-fsS", "--noproxy", "*",
                 "--cacert", "/tls/fullchain.pem", "--connect-to", "::127.0.0.1:8443"]
         assert json.loads(docker(*curl, origin + "/api/health")) == {"cloud": "ready"}
@@ -98,12 +99,12 @@ SPACE_ADMIN_PASSWORD='{password if initial else ""}'
         grant.touch(mode=0o600)
         grant.write_text(code)
 
-        def run():
+        def run(expected, *overrides):
             name = docker("run", "-d", "--network", project + "_default",
                           "--user", f"{os.getuid()}:{os.getgid()}",
                           "-e", "GATEWAY_CLOUD_URL=" + origin,
                           "-e", "GATEWAY_PLATFORM_WEB_URL=http://platform:80",
-                          "-v", f"{state}:/var/lib/aithru-gateway", image)
+                          "-v", f"{state}:/var/lib/aithru-gateway", *overrides, image)
             try:
                 for _ in range(60):
                     snapshot = admin("state")
@@ -111,7 +112,7 @@ SPACE_ADMIN_PASSWORD='{password if initial else ""}'
                         identity = json.loads((state / "identity.json").read_text())
                         assert identity["Org"] == "east" and not grant.exists()
                         assert snapshot["online"] == {identity["Binding"]:identity["ID"]}
-                        assert snapshot["protocols"] == {identity["Binding"]:"wss"}
+                        assert snapshot["protocols"] == {identity["Binding"]:expected}
                         assert code not in docker("inspect", name)
                         logs = subprocess.check_output(["docker", "logs", name], env=env, text=True, stderr=subprocess.STDOUT)
                         assert code not in logs and identity["Secret"] not in logs
@@ -119,6 +120,8 @@ SPACE_ADMIN_PASSWORD='{password if initial else ""}'
                     time.sleep(.25)
                 raise AssertionError("release Gateway did not register")
             finally:
+                # Allow QUIC to send CONNECTION_CLOSE before removing the container.
+                docker("stop", "-t", "5", name)
                 docker("rm", "-f", name)
         # Minimal private Platform contract fixture on the disposable Compose network.
         fixture = docker("run", "-d", "--network", project+"_default", "--network-alias", "platform",
@@ -135,14 +138,18 @@ class Handler(BaseHTTPRequestHandler):
 HTTPServer(('',80),Handler).serve_forever()
 """)
         try:
-            before = run()
-            for _ in range(40):
-                if not admin("state")["online"]:
-                    break
-                time.sleep(.25)
-            assert not admin("state")["online"]
-            assert before == run()
-            print("PASS release Gateway enrollment, derived WSS, code removal and persistent restart")
+            before = run("quic")
+            for expected, overrides in (
+                ("tcp", ("-e", "GATEWAY_CLOUD_QUIC=127.0.0.1:1")),
+                ("wss", ("-e", "GATEWAY_CLOUD_TRANSPORT=wss")),
+            ):
+                for _ in range(40):
+                    if not admin("state")["online"]:
+                        break
+                    time.sleep(.25)
+                assert not admin("state")["online"]
+                assert before == run(expected, *overrides)
+            print("PASS release Gateway enrollment, QUIC, TCP fallback, pinned WSS and persistent restart")
         finally:
             docker("rm","-f",fixture)
             docker("image", "rm", image)

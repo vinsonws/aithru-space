@@ -30,13 +30,15 @@ var (
 )
 
 type Message struct {
-	Data    json.RawMessage `json:"data,omitempty"`
-	Type    string          `json:"type"`
-	Version int             `json:"version,omitempty"`
-	ID      string          `json:"id,omitempty"`
-	Secret  string          `json:"secret,omitempty"`
-	Service string          `json:"service,omitempty"`
-	Seq     uint64          `json:"seq,omitempty"`
+	Data       json.RawMessage `json:"data,omitempty"`
+	Type       string          `json:"type"`
+	Version    int             `json:"version,omitempty"`
+	ID         string          `json:"id,omitempty"`
+	Secret     string          `json:"secret,omitempty"`
+	Service    string          `json:"service,omitempty"`
+	Previous   string          `json:"previous,omitempty"`
+	CanUpgrade bool            `json:"canUpgrade,omitempty"`
+	Seq        uint64          `json:"seq,omitempty"`
 }
 
 func Read(r io.Reader) (Message, error) {

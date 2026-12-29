@@ -144,7 +144,8 @@ export SPACE_DATABASE_URL='dbname=space_test sslmode=disable'
 log "Building Cloud for development..."
 go -C cloud build -tags space_dev -o "$state/space-cloud" ./backend
 log "Starting Cloud at https://localhost:$port/ (admin login: https://localhost:$port/admin/login)"
-"$state/space-cloud" -wss "127.0.0.1:$port" -cert "$state/tls.crt" -key "$state/tls.key" &
+addr="127.0.0.1:$port"
+"$state/space-cloud" -quic "$addr" -tcp "$addr" -wss "$addr" -cert "$state/tls.crt" -key "$state/tls.key" &
 cloudpid=$!
 if wait "$cloudpid"; then status=0; else status=$?; fi
 cloudpid=

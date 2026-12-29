@@ -1,0 +1,1 @@
+<svg width='164' height='164' viewBox='0 0 164 164' xmlns='http://www.w3.org/2000/svg'><filter id='noise'><feTurbulence type='fractalNoise' baseFrequency='.82' numOctaves='3' stitchTiles='stitch'/></filter><path filter='url(#noise)' d='M0 0h164v164H0z' opacity='.92'/></svg>

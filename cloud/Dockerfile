@@ -14,4 +14,4 @@ RUN apk add --no-cache ca-certificates curl
 COPY --from=build /out/space-cloud /usr/local/bin/space-cloud
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/space-cloud"]
-CMD ["-wss", ":8443", "-cert", "/tls/fullchain.pem", "-key", "/tls/privkey.pem"]
+CMD ["-quic", ":8443", "-tcp", ":8443", "-wss", ":8443", "-cert", "/tls/fullchain.pem", "-key", "/tls/privkey.pem"]

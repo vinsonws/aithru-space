@@ -1,9 +1,30 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"net"
+	"net/http"
 	"sync"
 )
+
+// ReverseProxy closes the backend on cancellation, but a hijacked TLS peer
+// can leave its write side open indefinitely. Release both ends on revocation
+// so an abandoned WebSocket cannot keep a retired tunnel alive.
+type portalUpgradeWriter struct {
+	http.ResponseWriter
+	ctx context.Context
+}
+
+func (w portalUpgradeWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w portalUpgradeWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, buf, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err == nil {
+		context.AfterFunc(w.ctx, func() { conn.Close() })
+	}
+	return conn, buf, err
+}
 
 type inflight struct {
 	ref, grant, org, binding string

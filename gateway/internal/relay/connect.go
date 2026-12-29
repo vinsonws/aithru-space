@@ -5,76 +5,123 @@ import (
 	"crypto/tls"
 	"errors"
 	"log"
+	"net"
 	"time"
 
 	"github.com/vinsonws/aithru-space/shared/tunnel"
 )
 
-func (services Routes) Connect(ctx context.Context, p, addr string, cfg *tls.Config, hello tunnel.Message, expectedBinding string) (time.Time, error) {
+// Link owns its serving lifetime independently of subsequent promotions.
+// Only the current link's completion drives the reconnect loop.
+type Link struct {
+	ID         string
+	ReadyAt    time.Time
+	CanUpgrade bool
+	Done       <-chan error
+	live       context.Context
+}
+
+type Endpoint struct {
+	Protocol, Address string
+	TLS               *tls.Config
+}
+
+// Connect authenticates a candidate against the current session. A check-only
+// probe stops at READY: without READY_ACK Cloud never changes its routing.
+func (services Routes) Connect(ctx context.Context, ep Endpoint, hello tunnel.Message, expectedBinding string, current *Link, checkOnly bool) (*Link, error) {
+	dialCtx := ctx
+	if current != nil {
+		hello.Type, hello.Previous = "PROBE", current.ID
+		dialCtx = current.live
+	}
 	if platform := services["platform"]; platform != nil && expectedBinding != "" {
-		if err := platform.management.checkLocal(ctx, expectedBinding); err != nil {
-			return time.Time{}, err
+		if err := platform.management.checkLocal(dialCtx, expectedBinding); err != nil {
+			return nil, err
 		}
 	}
-	setup, cancel := context.WithTimeout(ctx, tunnel.HandshakeTimeout)
+	setup, cancel := context.WithTimeout(dialCtx, tunnel.HandshakeTimeout)
 	defer cancel()
-	s, err := tunnel.Dial(setup, p, addr, cfg)
+	s, err := tunnel.Dial(setup, ep.Protocol, ep.Address, ep.TLS)
 	if err != nil {
-		return time.Time{}, err
+		return nil, err
 	}
-	defer s.Close()
+	// Once published the candidate must outlive the link that prompted it.
 	stop := context.AfterFunc(ctx, func() { s.Close() })
-	defer stop()
+	published := false
+	defer func() {
+		if !published {
+			stop()
+			s.Close()
+		}
+	}()
 	ctrl, err := s.Open(setup)
 	if err != nil {
-		return time.Time{}, err
+		return nil, err
 	}
-	defer ctrl.Close()
 	deadline, _ := setup.Deadline()
 	ctrl.SetDeadline(deadline)
 	if err := tunnel.Write(ctrl, hello); err != nil {
-		return time.Time{}, err
+		return nil, err
 	}
 	m, err := tunnel.Read(ctrl)
 	if err != nil {
-		return time.Time{}, err
+		return nil, err
 	}
-	if m.Type == "PAUSED" {
+	if m.Type == "PAUSED" || m.Type == "REJECT" {
 		tunnel.Write(ctrl, tunnel.Message{Type: "ACK"})
-		return time.Time{}, tunnel.ErrPaused
-	}
-	if m.Type == "REJECT" {
-		tunnel.Write(ctrl, tunnel.Message{Type: "ACK"})
-		return time.Time{}, tunnel.ErrRejected
+		if m.Type == "PAUSED" {
+			return nil, tunnel.ErrPaused
+		}
+		return nil, tunnel.ErrRejected
 	}
 	if (expectedBinding != "" && m.Service != expectedBinding) || (m.Service != "" && expectedBinding == "" && services["platform"] != nil) {
-		return time.Time{}, tunnel.ErrRejected
+		return nil, tunnel.ErrRejected
 	}
-	if m.Type != "READY" || m.ID == "" {
-		return time.Time{}, errors.New("invalid READY")
+	if m.Type != "READY" || m.ID == "" || current != nil && !m.CanUpgrade {
+		return nil, errors.New("invalid READY")
+	}
+	if err := setup.Err(); err != nil {
+		return nil, err
+	}
+	if checkOnly {
+		return nil, nil
 	}
 	if err := tunnel.Write(ctrl, tunnel.Message{Type: "READY_ACK", ID: m.ID}); err != nil {
-		return time.Time{}, err
+		return nil, err
 	}
-	if m.Service != "" {
+	var ch *channel
+	if m.Service != "" || current != nil {
 		msg, err := tunnel.Read(ctrl)
 		if err != nil || msg.Type != "PUBLISHED" || msg.ID != m.ID {
-			return time.Time{}, errors.New("connection not published")
+			return nil, errors.New("connection not published")
 		}
-		if platform := services["platform"]; platform != nil {
-			ch := &channel{conn: s, binding: m.Service, origin: msg.Service, protocol: p, since: time.Now()}
+		if platform := services["platform"]; platform != nil && m.Service != "" {
+			ch = &channel{conn: s, binding: m.Service, origin: msg.Service, protocol: ep.Protocol, since: time.Now()}
 			platform.management.live.Store(ch)
-			defer platform.management.live.CompareAndSwap(ch, nil)
 		}
 	}
 	ctrl.SetDeadline(time.Time{})
-	cancel()
-	readyAt := time.Now()
-	log.Printf("online transport=%s session=%s", p, m.ID)
 	live, end := context.WithCancel(ctx)
-	defer end()
-	if platform := services["platform"]; platform != nil && expectedBinding != "" {
-		go platform.management.monitor(live, expectedBinding, end)
+	done := make(chan error, 1)
+	link := &Link{ID: m.ID, ReadyAt: time.Now(), CanUpgrade: m.CanUpgrade, Done: done, live: live}
+	log.Printf("online transport=%s session=%s", ep.Protocol, m.ID)
+	published = true
+	go func() {
+		err := services.serveLink(live, end, s, ctrl, ch)
+		end()
+		stop()
+		ctrl.Close()
+		s.Close()
+		done <- err
+	}()
+	return link, nil
+}
+
+func (services Routes) serveLink(live context.Context, end context.CancelFunc, s tunnel.Session, ctrl net.Conn, ch *channel) error {
+	if ch != nil {
+		manager := &services["platform"].management
+		defer manager.live.CompareAndSwap(ch, nil)
+		go manager.monitor(live, ch.binding, end)
 	}
 	go func() {
 		tunnel.Respond(ctrl)
@@ -83,7 +130,7 @@ func (services Routes) Connect(ctx context.Context, p, addr string, cfg *tls.Con
 	for {
 		stream, err := s.Accept(live)
 		if err != nil {
-			return readyAt, err
+			return err
 		}
 		go serveStream(live, stream, services)
 	}

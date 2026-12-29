@@ -20,7 +20,7 @@ Gateway 与 Platform 位于同一个 Docker 网络。内网用户通过 HTTP 访
 
 1. Cloud 管理员创建或选择公网组织，核对公网标识后生成 Gateway 注册码。新部署建议与 Platform 的短标识一致。Cloud 不填写、生成或保存 Platform 组织 ID。
 2. 管理员将注册码安全交给安装人员。注册码是 32 字节随机值的 Base64url 编码，15 分钟内一次有效，明文只展示一次。Cloud 只存摘要并关联目标绑定、用途、期限及使用或撤销状态。同一用途重发使旧码失效。它与 [D04 成员添加码](p0-identity.md#三种添加方式) 分开签发和验证，不能互换。
-3. **Gateway 只需 Cloud 的 HTTPS 地址和注册码。** 标准容器以 `GATEWAY_CLOUD_URL` 配置地址，沿用私有文件 `state/registration-code` 输入注册码。地址仅接受 HTTPS 来源，拒绝用户信息、非根路径、查询串和片段。注册请求禁止跟随重定向。由地址推导 WSS 主机和端口，未指定端口用 443，隧道路径为 `/tunnel`。不再要求组织标识、Gateway 标识、Platform 组织 ID 或单独的 WSS 地址。示例中 `https://192.168.1.29` 对应 `wss://192.168.1.29/tunnel`。
+3. **Gateway 只需 Cloud 的 HTTPS 地址和注册码。** 标准容器以 `GATEWAY_CLOUD_URL` 配置地址，沿用私有文件 `state/registration-code` 输入注册码。地址仅接受 HTTPS 来源，拒绝用户信息、非根路径、查询串和片段。注册请求禁止跟随重定向。由地址推导 QUIC、TCP + TLS 和 WSS 的主机与端口号，未指定端口用 443，连接顺序见 [D23](p2-capacity.md#d23-传输与心跳)。不再要求组织标识、Gateway 标识、Platform 组织 ID 或单独的 WSS 地址。示例中 `https://192.168.1.29` 对应的 WSS 地址为 `wss://192.168.1.29/tunnel`。
 4. 注册前按系统信任库验证证书和主机名或 IP。局域网自签部署仍须通过受信渠道预置公开证书到 `state/ca.pem`，禁止跳过校验或自动信任首次连接的证书。注册码不进命令行、URL、日志、镜像或 Compose 环境变量。
 5. Gateway 从固定内网上游识别唯一组织，预览注册码对应的公网目标。首次注册时标识一致自动继续，不一致或正式换机由内网管理员一次确认。无可靠组织证据时保留内网，暂停兑换。详见[首次注册和换机](platform-organization.md#首次注册和换机)。
 

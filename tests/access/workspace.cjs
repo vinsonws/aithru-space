@@ -11,11 +11,94 @@ async function checkRegistration(browser) {
   const context = await browser.newContext({ignoreHTTPSErrors:true,locale:"zh-CN"});
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
+  const options = page.getByRole("listbox");
+  async function chooseFilter(id, value, search = false) {
+    const trigger = page.locator(id);
+    await trigger.click();
+    await options.waitFor();
+    if (search) {
+      await page.getByRole("searchbox", {name:"搜索组织名称或标识"}).fill(value);
+      await options.locator(`[role="option"]:not([data-value=""]):not([data-value="${value}"])`).first().waitFor({state:"hidden"});
+    }
+    await options.locator(`[role="option"][data-value="${value}"]`).click();
+    await options.waitFor({state:"hidden"});
+    assert(await trigger.evaluate(el => el === document.activeElement));
+  }
   await page.goto(cloud + "/admin/login");
   await page.fill("#aAccount", "testadmin");
   await page.fill("#aPass", password);
   await page.click("#aSubmit");
+  await page.getByRole("heading", {name:"运行总览"}).waitFor();
+  assert.equal(await page.textContent("#online-count"), "2 / 2");
+  await page.getByRole("button", {name:"近 30 天"}).click();
+  const trend = page.getByRole("img", {name:"近 30 天连接趋势"});
+  await trend.waitFor();
+  assert(await trend.locator("circle.dot-on").first().isVisible());
+  assert(await trend.locator("rect.dot-off").first().isVisible());
+  assert.equal(await trend.locator(".ser-on").evaluate(el => getComputedStyle(el).strokeDasharray), "none");
+  assert.notEqual(await trend.locator(".ser-off").evaluate(el => getComputedStyle(el).strokeDasharray), "none");
+  const disconnects = page.locator('#panel-overview [data-series="off"]');
+  await disconnects.click();
+  const opacity = line => trend.locator(line).evaluate(el => Number(getComputedStyle(el).opacity));
+  assert(await opacity(".ser-on") < await opacity(".ser-off"));
+  await disconnects.click();
+  assert.equal(await opacity(".ser-on"), 1);
+  const status = page.locator("#chartStatus");
+  await status.locator('li[data-status="在线"]').focus();
+  assert(await status.locator('.don-c.is-active[data-status="在线"]').isVisible());
+  await page.keyboard.press("Tab");
+  assert.equal(await status.locator(".don-unit").textContent(), "离线");
+  assert.equal(await status.locator(".don-total").textContent(), "0");
+  await page.keyboard.press("Escape");
+  assert.equal(await status.locator(".don-unit").textContent(), "个组织");
+  assert.equal(await status.locator(".don-total").textContent(), "2");
+  await page.getByRole("button", {name:"浏览器授权", exact:true}).click();
+  assert.equal(await page.locator("#org-usage td:nth-child(3) .hb-fill").count(), 2);
+  await page.click("#quick-inbox");
+  const demos = page.locator('#admin-nav [data-panel="demos"]');
+  await page.locator("#panel-demos").getByText("暂无演示预约。").waitFor();
+  assert.equal(await demos.getAttribute("aria-current"), "page");
+  await page.click('#admin-nav [data-panel="overview"]');
+  const demo = {name:"林工", email:"demo@example.com", topic:"了解团队知识库"};
+  await require("./homepage.cjs")(browser, cloud, demo);
+  await demos.click();
+  for (const value of Object.values(demo)) await page.locator("#leads").getByText(value).waitFor();
+  await page.goto(cloud + "/admin/#records");
+  await page.getByRole("heading", {name:"接入记录"}).waitFor();
+  assert.equal(await page.getByRole("button", {name:"接入记录", exact:true}).getAttribute("aria-current"), "page");
+  await page.locator("#log-total").filter({hasText:/[1-9]/}).waitFor();
+  await chooseFilter("#log-org", "east", true);
+  await chooseFilter("#log-hours", "24");
+  const online = page.locator('#events .rec-row[data-action="gateway.online"]');
+  const issued = page.locator('#events .rec-row[data-action="grant.activate"]');
+  await page.click('.log-tabs [data-category="connection"]');
+  await issued.first().waitFor({state:"hidden"});
+  await online.first().waitFor();
+  await page.click('.log-tabs [data-category="credential"]');
+  await issued.first().waitFor();
+  assert.equal(await online.count(), 0);
+  assert.match(await page.innerText("#log-hours"), /近 24 小时/);
+  await page.getByRole("button", {name:"用户活动", exact:true}).click();
+  await chooseFilter("#user-org", "west");
+  await page.locator("#user-total").filter({hasText:/\d/}).waitFor();
+  await page.click('#userTabs [data-users="activity"]');
+  await page.locator("#user-content .rec-row").first().waitFor();
+  await page.setViewportSize({width:390, height:844});
+  assert(await page.locator(".admin-main").evaluate(el => el.scrollWidth <= el.clientWidth + 1), "组织活动");
+  await page.click('#userTabs [data-users="lan"]');
+  await page.locator("#user-content").getByText(/内网设备活动/).waitFor();
+  await page.getByRole("button", {name:"展开导航"}).click();
   await page.getByRole("button", {name:"组织管理"}).click();
+  await page.getByRole("heading", {name:"组织管理"}).waitFor();
+  assert(!await page.locator("#admin-nav").isVisible());
+  await chooseFilter("#org-status", "离线");
+  await page.locator("#organization-list").getByText("没有符合条件的组织。").waitFor();
+  await page.click("#org-status");
+  await options.waitFor();
+  await page.keyboard.press("Escape");
+  await options.waitFor({state:"hidden"});
+  assert.match(await page.innerText("#org-status"), /离线/);
+  await page.setViewportSize({width:1280, height:900});
   await page.click("#create");
   await page.fill('#organization-form [name="Org"]', "enrollment");
   await page.click("#save-org");
@@ -33,7 +116,12 @@ async function checkRegistration(browser) {
   page.once("dialog", d => d.accept());
   await page.getByRole("button", {name:"撤销注册码"}).click();
   await page.locator("#binding-detail").getByText("注册码失效", {exact:true}).waitFor();
+  await page.click("#back-orgs");
+  await page.waitForURL(cloud + "/admin/#orgs");
+  await page.getByRole("heading", {name:"组织管理"}).waitFor();
   await page.goto(cloud + "/admin/orgs/east");
+  await page.locator("#org-gateway").waitFor();
+  await page.getByRole("img", {name:"组织近 7 天连接"}).waitFor();
   await page.click("#new-binding");
   assert.match(await page.textContent("#grant-hint"), /旧设备将断开/);
   assert.equal(await local.count(), 0);
@@ -41,8 +129,25 @@ async function checkRegistration(browser) {
   await page.getByRole("button", {name:"轮换凭证"}).click();
   assert.match(await page.textContent("#grant-hint"), /保留身份目录/);
   assert.equal(await local.count(), 0);
+  await page.click("#cancel");
+  await page.getByRole("button", {name:"查看公网会话"}).click();
+  await page.locator("#org-sessions").getByText(/^有效公网会话（\d+）/).waitFor();
+  const tabs = page.locator(".org-tabs");
+  assert(await tabs.getByRole("button", {name:"公网会话", pressed:true}).isVisible());
+  await page.setViewportSize({width:390, height:844});
+  for (const name of ["流量统计", "组织设置", "Gateway 管理"]) {
+    const tab = tabs.getByRole("button", {name});
+    await tab.click();
+    assert.equal(await tab.getAttribute("aria-pressed"), "true");
+    assert(await page.locator(".admin-main").evaluate(el => el.scrollWidth <= el.clientWidth + 1), name);
+    if (name === "组织设置")
+      assert(await page.locator("#org-settings").getByRole("button", {name:"停用组织并断开连接"}).isVisible());
+  }
+  await page.locator("#org-gateway").getByRole("button", {name:"查看接入记录"}).click();
+  await page.getByRole("heading", {name:"接入记录"}).waitFor();
+  assert(await page.locator("#log-binding").evaluate(el => el.value));
   await context.close();
-  console.log("PASS Cloud organization registration UI, grant revocation, replacement warning and rotation");
+  console.log("PASS Cloud organization registration, grant revocation, rotation, mobile detail tabs and binding records");
 }
 async function run(browser) {
   const context = await browser.newContext({

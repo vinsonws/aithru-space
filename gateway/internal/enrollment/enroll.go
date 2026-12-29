@@ -95,7 +95,7 @@ func renameIdentity(from, to string) error {
 	return dir.Sync()
 }
 
-// Endpoints normalizes the enrollment origin and derives the WSS authority.
+// Endpoints normalizes the enrollment origin and derives the default tunnel authority.
 // Never include a potentially sensitive malformed URL in a diagnostic.
 func Endpoints(base string) (origin, address string, err error) {
 	invalid := errors.New("Cloud URL must be an HTTPS origin without credentials, path, query or fragment")

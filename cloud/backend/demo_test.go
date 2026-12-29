@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -31,9 +32,18 @@ func TestPublicDemoPage(t *testing.T) {
 	c.mountProduct(handler)
 	page := httptest.NewRecorder()
 	handler.ServeHTTP(page, httptest.NewRequest("GET", "/", nil))
-	for _, s := range []string{`href="/login"`, `href="/admin/login"`, `id="apps"`, `action="/api/demo"`, `src="/static/space/home.js"`} {
-		if !strings.Contains(page.Body.String(), s) {
+	html := page.Body.String()
+	for _, s := range []string{
+		`href="/login"`, `href="/admin/login"`, `action="/api/demo"`, `src="/static/space/home.js"`,
+		`id="apps"`, `href="#gallery"`, `id="gallery"`, `id="viewer"`,
+	} {
+		if !strings.Contains(html, s) {
 			t.Errorf("missing %s", s)
+		}
+	}
+	for _, id := range []string{"0", "1", "2", "3", "4"} {
+		if !regexp.MustCompile(`<button\b[^>]*\sdata-app="` + id + `"`).MatchString(html) {
+			t.Errorf("missing app button %s", id)
 		}
 	}
 	for _, test := range []struct {
@@ -50,6 +60,24 @@ func TestPublicDemoPage(t *testing.T) {
 		handler.ServeHTTP(result, req)
 		if result.Code != test.status {
 			t.Errorf("got %d, want %d", result.Code, test.status)
+		}
+	}
+}
+
+func TestPublicDemoAssets(t *testing.T) {
+	handler := http.NewServeMux()
+	c := &cloud{}
+	c.mountProduct(handler)
+	for _, path := range []string{
+		"/static/space/home/hall.webp",
+		"/static/space/home/sculpture.js",
+		"/static/space/home/apps.js",
+		"/static/space/home/vendor/three.module.min.js",
+	} {
+		result := httptest.NewRecorder()
+		handler.ServeHTTP(result, httptest.NewRequest("GET", path, nil))
+		if result.Code != http.StatusOK || result.Body.Len() == 0 {
+			t.Errorf("GET %s: status %d, %d bytes", path, result.Code, result.Body.Len())
 		}
 	}
 }

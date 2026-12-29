@@ -1,0 +1,842 @@
+{{define "home"}}
+<svg width="0" height="0" aria-hidden="true" class="symbols">
+  <symbol id="icon-ArrowUpRight" viewBox="0 0 24 24"><path d="M7 7h10v10"/><path d="M7 17 17 7"/></symbol>
+  <symbol id="icon-Menu" viewBox="0 0 24 24"><path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/></symbol>
+  <symbol id="icon-X" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="icon-Play" viewBox="0 0 24 24"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/></symbol>
+  <symbol id="icon-Search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></symbol>
+  <symbol id="icon-CalendarDays" viewBox="0 0 24 24"><path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/><path d="M8 14h.01"/><path d="M12 14h.01"/><path d="M16 14h.01"/><path d="M8 18h.01"/><path d="M12 18h.01"/><path d="M16 18h.01"/></symbol>
+  <symbol id="icon-ChevronLeft" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+  <symbol id="icon-ChevronRight" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+  <symbol id="icon-Ellipsis" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></symbol>
+  <symbol id="icon-ArrowDown" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></symbol>
+  <symbol id="icon-Pause" viewBox="0 0 24 24"><rect x="14" y="3" width="5" height="18" rx="1"/><rect x="5" y="3" width="5" height="18" rx="1"/></symbol>
+  <symbol id="icon-LayoutGrid" viewBox="0 0 24 24"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></symbol>
+  <symbol id="icon-FileText" viewBox="0 0 24 24"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></symbol>
+  <symbol id="icon-ArrowLeft" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></symbol>
+  <symbol id="icon-ArrowRight" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
+  <symbol id="icon-Laptop" viewBox="0 0 24 24"><path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"/><path d="M20.054 15.987H3.946"/></symbol>
+  <symbol id="icon-Cloud" viewBox="0 0 24 24"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></symbol>
+  <symbol id="icon-Server" viewBox="0 0 24 24"><rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></symbol>
+  <symbol id="icon-ArrowUp" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></symbol>
+</svg>
+<header id="mast" class="start">
+  <div class="wrap nav">
+    <a class="brand" href="#start">
+      <b><span>AT</span></b>
+      Aithru
+    </a>
+    <nav id="menu" aria-label="网站导航">
+      <a href="#gallery">工作演示</a>
+      <a href="#apps">应用</a>
+      <a href="#access">部署方式</a>
+      <a href="#faq">常见问题</a>
+    </nav>
+    <a class="login" href="/login">
+      登录
+      <svg class="i i-ArrowUpRight" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg>
+    </a>
+    <button class="btn" data-action="book">
+      预约演示
+      <svg class="i i-ArrowUpRight" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg>
+    </button>
+    <button class="hamb" aria-label="菜单" aria-expanded="false" aria-controls="menu">
+      <svg class="i i-Menu" aria-hidden="true"><use href="#icon-Menu"></use></svg
+      ><svg class="i i-X" aria-hidden="true"><use href="#icon-X"></use></svg>
+    </button>
+  </div>
+</header>
+<main id="top">
+  <section id="start" aria-label="团队自己的 AI 工作台">
+    <div id="gallery" aria-hidden="true"></div>
+    <div id="stage">
+      <div class="intro copy">
+        <h1>
+          <span>团队自己的</span>
+          <span>
+            AI 工作台<i></i>
+          </span>
+        </h1>
+        <p>AI通运行在团队自己的设备上。</p>
+        <div class="actions">
+          <button class="btn" id="play">
+            <svg class="i i-Play" aria-hidden="true"><use href="#icon-Play"></use></svg>
+            看工作演示
+          </button>
+        </div>
+      </div>
+      <div id="fragments">
+        <button class="float slip query" data-app="1" aria-label="在知识里查开幕时间">
+          <svg class="i i-Search" aria-hidden="true"><use href="#icon-Search"></use></svg>
+          <span>几点开幕？</span>
+          <em></em>
+        </button>
+        <button class="float slip weekly" data-app="2" aria-label="智能体整理的筹展周报">
+          <div class="mini">
+            <b>展览筹备周报</b>
+            <table>
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>任务</th>
+                  <th>分工</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>09:00</td>
+                  <td>检查展签</td>
+                  <td><span>布展组</span></td>
+                </tr>
+                <tr>
+                  <td>09:30</td>
+                  <td>摆放手册</td>
+                  <td><span>策展组</span></td>
+                </tr>
+                <tr>
+                  <td>10:00</td>
+                  <td>引导入场</td>
+                  <td><span>接待组</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </button>
+        <button class="float slip minipage" data-app="3" aria-label="在文页里写开幕通知">
+          <b>开幕通知</b>
+          <i></i>
+          <i></i>
+          <i></i>
+          <i></i>
+        </button>
+        <button class="float slip events" data-app="4" aria-label="打开 4 月 18 日的日程">
+          <div class="ehead">
+            <svg class="i i-CalendarDays" aria-hidden="true"><use href="#icon-CalendarDays"></use></svg
+            ><svg class="i i-ChevronLeft" aria-hidden="true"><use href="#icon-ChevronLeft"></use></svg>
+            4 月 18 日（周六）
+            <svg class="i i-ChevronRight" aria-hidden="true"><use href="#icon-ChevronRight"></use></svg
+            ><svg class="i i-Ellipsis" aria-hidden="true"><use href="#icon-Ellipsis"></use></svg>
+          </div>
+          <div class="egrid">
+            <span>09:00</span>
+            <b>检查灯光</b>
+            <span>10:00</span>
+            <b>春季展览开幕</b>
+            <span>14:00</span>
+            <b>公众导览</b>
+          </div>
+        </button>
+      </div>
+      <div id="dock" role="group" aria-label="五个应用">
+        <button data-app="0" aria-label="浏览云盘">
+          <img src="/static/space/home/object0.webp" alt="" />
+          <span>
+            云盘
+            <svg class="i i-ArrowUpRight" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg>
+          </span>
+        </button>
+        <button data-app="1" aria-label="浏览知识">
+          <img src="/static/space/home/object1.webp" alt="" />
+          <span>
+            知识
+            <svg class="i i-ArrowUpRight" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg>
+          </span>
+        </button>
+        <button data-app="2" aria-label="浏览智能体">
+          <img src="/static/space/home/object2.webp" alt="" />
+          <span>
+            智能体
+            <svg class="i i-ArrowUpRight" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg>
+          </span>
+        </button>
+        <button data-app="3" aria-label="浏览文页">
+          <img src="/static/space/home/object3.webp" alt="" />
+          <span>
+            文页
+            <svg class="i i-ArrowUpRight" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg>
+          </span>
+        </button>
+        <button data-app="4" aria-label="浏览日程">
+          <img src="/static/space/home/object4.webp" alt="" />
+          <span>
+            日程
+            <svg class="i i-ArrowUpRight" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg>
+          </span>
+        </button>
+      </div>
+      <canvas id="shapes" aria-hidden="true"></canvas>
+
+      <div class="desk sheet" id="memo" aria-hidden="true" lang="zh-CN">
+        <div class="sheetin">
+          <span class="clip"></span>
+          <h3>策展例会纪要</h3>
+          <p>
+            时间　2026 年 4 月 15 日（周三）
+            <br />
+            地点　美术馆 · 会议室 A
+            <br />
+            参会　策展组、布展组、接待组
+          </p>
+          <hr />
+          <h4>一、开幕安排</h4>
+          <p>
+            春季展览定于
+            <mark>4 月 18 日上午 10 点</mark>
+            开幕，
+            <br />
+            地点为一层东展厅。首场导览于 10:30 开始。
+          </p>
+          <h4>二、展厅布置</h4>
+          <p>
+            4 月 16 日前完成作品上墙，次日进行灯光调试。
+            <br />
+            布展组负责核对展签及展示动线。
+          </p>
+        </div>
+      </div>
+      <button class="desk" id="photo" data-jump="1" aria-label="进入春季展览现场">
+        <img
+          alt="美术馆混凝土展厅中的红色织物装置，展览场景示意"
+          src="/static/space/home/hall.webp"
+          fetchpriority="high"
+          draggable="false"
+        />
+      </button>
+      <div class="shade"></div>
+      <article class="copy act" id="question">
+        <h2>
+          周六十点开幕，
+          <br />
+          我们几点到？
+        </h2>
+        <button class="link" data-jump="2">
+          翻开策展例会纪要
+          <svg class="i i-ArrowDown" aria-hidden="true"><use href="#icon-ArrowDown"></use></svg>
+        </button>
+      </article>
+      <div class="bluewall"></div>
+      <article class="copy act" id="check">
+        <h2>
+          十点，
+          <br />
+          是开幕时间。
+        </h2>
+        <p>
+          在「知识」里查开幕时间，能找到例会纪要。
+          <br />
+          筹备组几点到？再翻一页看通知。
+        </p>
+        <button class="link" data-shot="knowledge">
+          查看搜索结果
+          <svg class="i i-ArrowUpRight" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg>
+        </button>
+      </article>
+      <article class="copy act" id="notice">
+        <h2>提前一小时。</h2>
+        <p>
+          在「文页」写一份给同事的开幕通知。
+          <br />
+          集合时间、入口和分工，大家一看就清楚。
+        </p>
+        <button class="link" data-shot="write">
+          查看通知原文
+          <svg class="i i-ArrowUpRight" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg>
+        </button>
+      </article>
+      <div class="desk sheet" id="letter" aria-hidden="true" lang="zh-CN">
+        <div class="sheetin">
+          <span class="clip"></span>
+          <h3>春季展览开幕通知</h3>
+          <hr />
+          <h4>各位同事，</h4>
+          <p>
+            4 月 18 日（周六）上午 10 点，一层东展厅开幕。
+            <br />
+            <mark>请参与筹备的同事提前一小时到场</mark>
+            。
+          </p>
+          <h4>开幕当天</h4>
+          <p>
+            09:00　检查展厅灯光、展签与导览路线
+            <br />
+            10:00　开幕致辞，向观众开放东展厅
+            <br />
+            10:30　策展人带领来宾参观展览
+          </p>
+          <h4>到场提醒</h4>
+          <p>从东侧入口进，在服务台领取工作证和手册。</p>
+        </div>
+      </div>
+      <div class="darkwall"></div>
+      <div class="desk paper" id="date" aria-hidden="true" lang="zh-CN">
+        <div class="rings">
+          <i></i>
+          <i></i>
+        </div>
+        <div class="datein">
+          <div class="days">
+            <strong>
+              04
+              <br />
+              APR
+              <br />
+              SAT
+            </strong>
+            <b>18</b>
+          </div>
+          <div class="lineitem">
+            <b>10:00</b>
+            　展览开幕 · 东展厅
+          </div>
+        </div>
+      </div>
+      <article class="copy act" id="schedule">
+        <h2>九点，现场见。</h2>
+        <ul>
+          <li>
+            <time>09:00</time>
+            布展组检查灯光与展签
+          </li>
+          <li>
+            <time>09:30</time>
+            策展组摆放导览手册
+          </li>
+          <li>
+            <time>10:00</time>
+            接待组引导观众入场
+          </li>
+          <li>
+            <time>10:30</time>
+            策展人带队参观
+          </li>
+          <li>
+            <time>14:00</time>
+            下午场公众导览
+          </li>
+        </ul>
+        <button class="link" data-shot="agenda">
+          打开当天日程
+          <svg class="i i-ArrowUpRight" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg>
+        </button>
+        <button class="link" data-shot="agent">
+          看筹展周报
+          <svg class="i i-ArrowUpRight" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg>
+        </button>
+      </article>
+      <div class="chapter">
+        <button id="nextdown" data-jump="1">
+          <i>
+            <svg class="i i-ArrowDown" aria-hidden="true"><use href="#icon-ArrowDown"></use></svg>
+          </i>
+          <span>向下滚动</span>
+        </button>
+        <button id="pause" aria-label="暂停自动演示" hidden>
+          <span>
+            <svg class="i i-Pause" aria-hidden="true"><use href="#icon-Pause"></use></svg>
+            暂停
+          </span>
+          <span>
+            <svg class="i i-Play" aria-hidden="true"><use href="#icon-Play"></use></svg>
+            继续
+          </span>
+        </button>
+      </div>
+    </div>
+  </section>
+  <section id="apps" aria-label="一个工作台，五个应用">
+    <div id="film">
+      <div class="pigment"></div>
+      <div class="stories">
+        <article class="story" aria-label="云盘">
+          <div class="cartouche">
+            <span class="appkey"><img alt="" src="/static/space/drive.svg" /></span>
+            云盘
+          </div>
+          <h2>
+            <span>展厅平面图，</span>
+            <span>用哪一版？</span>
+          </h2>
+          <p>
+            把图纸、纪要和流程表放在同一个文件夹。
+            <br />
+            发图前，先核对文件大小和修改时间。
+          </p>
+          <div class="peek">
+            <button data-shot="drive-list">
+              查看云盘界面
+              <svg class="i i-ArrowUpRight" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg>
+            </button>
+            <button data-shot="platform">
+              工作台总览
+              <svg class="i i-LayoutGrid" aria-hidden="true"><use href="#icon-LayoutGrid"></use></svg>
+            </button>
+          </div>
+        </article>
+        <article class="story" aria-label="知识">
+          <div class="cartouche">
+            <span class="appkey"><img alt="" src="/static/space/knowledge.svg" /></span>
+            知识
+          </div>
+          <h2>
+            <span>几点开幕？</span>
+            <span>查一下原文。</span>
+          </h2>
+          <p>
+            在「知识」里直接提问，找到策展例会纪要。
+            <br />
+            打开原文，核对开幕时间和展厅位置。
+          </p>
+          <div class="peek">
+            <button data-shot="knowledge">
+              查看知识界面
+              <svg class="i i-ArrowUpRight" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg>
+            </button>
+            <button data-shot="platform">
+              工作台总览
+              <svg class="i i-LayoutGrid" aria-hidden="true"><use href="#icon-LayoutGrid"></use></svg>
+            </button>
+          </div>
+        </article>
+        <article class="story" aria-label="智能体">
+          <div class="cartouche">
+            <span class="appkey"><img alt="" src="/static/space/agent.svg" /></span>
+            智能体
+          </div>
+          <h2>
+            <span>两份纪要，</span>
+            <span>一份周报。</span>
+          </h2>
+          <p>
+            让智能体整理策展组和布展组的会议记录，
+            <br />
+            把开幕当天的时间、任务和分工列成表。
+          </p>
+          <div class="peek">
+            <button data-shot="agent">
+              查看智能体界面
+              <svg class="i i-ArrowUpRight" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg>
+            </button>
+            <button data-shot="platform">
+              工作台总览
+              <svg class="i i-LayoutGrid" aria-hidden="true"><use href="#icon-LayoutGrid"></use></svg>
+            </button>
+          </div>
+        </article>
+        <article class="story" aria-label="文页">
+          <div class="cartouche">
+            <span class="appkey"><img alt="" src="/static/space/page.svg" /></span>
+            文页
+          </div>
+          <h2>
+            <span>从哪个门进？</span>
+            <span>写进通知里。</span>
+          </h2>
+          <p>
+            在「文页」写好开幕通知，告诉同事几点到、
+            <br />
+            从哪里进、在哪儿领工作证。
+          </p>
+          <div class="peek">
+            <button data-shot="write">
+              查看文页界面
+              <svg class="i i-ArrowUpRight" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg>
+            </button>
+            <button data-shot="platform">
+              工作台总览
+              <svg class="i i-LayoutGrid" aria-hidden="true"><use href="#icon-LayoutGrid"></use></svg>
+            </button>
+          </div>
+        </article>
+        <article class="story" aria-label="日程">
+          <div class="cartouche">
+            <span class="appkey"><img alt="" src="/static/space/agenda.svg" /></span>
+            日程
+          </div>
+          <h2>
+            <span>开幕这天，</span>
+            <span>从九点开始。</span>
+          </h2>
+          <p>
+            上午检查展厅、接待观众，下午还有导览。
+            <br />
+            打开日程，按时间查看每一场安排。
+          </p>
+          <div class="peek">
+            <button data-shot="agenda">
+              查看日程界面
+              <svg class="i i-ArrowUpRight" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg>
+            </button>
+            <button data-shot="platform">
+              工作台总览
+              <svg class="i i-LayoutGrid" aria-hidden="true"><use href="#icon-LayoutGrid"></use></svg>
+            </button>
+          </div>
+        </article>
+      </div>
+      <div class="theatre">
+        <div class="set" aria-hidden="true">
+          <div id="props" lang="zh-CN">
+            <div id="binder" class="obj"><img src="/static/space/home/folder.webp" loading="lazy" alt="" /></div>
+            <div id="postcard" class="obj stock"><img src="/static/space/home/hall.webp" alt="" /></div>
+            <div id="floorplan" class="obj stock">
+              <img src="/static/space/home/plan.webp" loading="lazy" alt="" />
+              <span class="clip"></span>
+            </div>
+            <div id="filetag" class="obj stock">
+              <svg class="i i-FileText" aria-hidden="true"><use href="#icon-FileText"></use></svg>
+              <div>
+                展厅平面图.pdf
+                <small>3.4 MB　·　04/15　13:32</small>
+              </div>
+            </div>
+            <div id="lined" class="obj stock"></div>
+            <div id="notes" class="obj stock doc">
+              <h4>策展例会纪要</h4>
+              <div class="docdate">4 月 15 日　周三</div>
+              <div class="sectionline">一、开幕安排</div>
+              <p>
+                春季展览定于
+                <mark>4 月 18 日上午 10 点</mark>
+                开幕，
+                <br />
+                地点为一层东展厅。首场导览于 10:30 开始。
+              </p>
+              <div class="sectionline">二、布展进度</div>
+              <p>
+                展厅动线已定，导览手册已送印。
+                <br />
+                开幕前一天完成灯光调试。
+              </p>
+            </div>
+            <div class="obj stock doc" id="setup">
+              <h4>布展碰头会纪要</h4>
+              <div class="docdate">4 月 16 日　周四</div>
+              <div class="sectionline">一、现场检查</div>
+              <p>
+                核对展签和灯光，确认导览路线。
+                <br />
+                在东侧入口摆放导览手册。
+              </p>
+            </div>
+            <div class="obj stock" id="searchstrip">
+              <svg class="i i-Search" aria-hidden="true"><use href="#icon-Search"></use></svg>
+              <span>春季展览什么时候开幕？</span>
+              <em></em>
+            </div>
+            <div class="obj stock doc" id="report">
+              <h4>春季展览筹备周报</h4>
+              <h5>本周进展</h5>
+              <p>一层东展厅动线已定，导览手册已送印。</p>
+              <h5>开幕当天</h5>
+              <table>
+                <thead>
+                  <tr>
+                    <th>时间</th>
+                    <th>事项</th>
+                    <th>分工</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>09:00</td>
+                    <td>检查灯光与展签</td>
+                    <td>布展组</td>
+                  </tr>
+                  <tr>
+                    <td>09:30</td>
+                    <td>摆放导览手册</td>
+                    <td>策展组</td>
+                  </tr>
+                  <tr>
+                    <td>10:00</td>
+                    <td>开幕，引导观众入场</td>
+                    <td>接待组</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div id="chat" class="obj">
+              <img alt="" src="/static/space/agent.svg" />
+              用两份纪要写一份周报。
+              <svg class="i i-ArrowUpRight" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg>
+            </div>
+            <div class="obj stock doc" id="draftpage">
+              <span class="clip"></span>
+              <h4>春季展览开幕通知</h4>
+              <p>各位同事，</p>
+              <p>
+                春季展览将于 4 月 18 日上午 10 点开幕。
+                <br />
+                请参与筹备的同事提前一小时到场。
+              </p>
+              <h5>到场提醒</h5>
+              <p>
+                <mark>请从东侧入口进，在服务台领取工作证。</mark>
+                <em></em>
+              </p>
+            </div>
+            <div class="obj" id="ticket">
+              <div class="ticketBody">
+                <div class="stub">
+                  <strong>春季展览</strong>
+                  <small>一层东展厅</small>
+                </div>
+                <div class="admit">04/18</div>
+                <div class="bars"></div>
+              </div>
+            </div>
+            <div class="obj stock doc" id="times">
+              <h4>
+                开幕日程
+                <small>4 月 18 日，周六</small>
+              </h4>
+              <ul>
+                <li>
+                  <b>09:00</b>
+                  检查展厅灯光与展签
+                </li>
+                <li>
+                  <b>09:30</b>
+                  摆放导览手册
+                </li>
+                <li>
+                  <b>10:00</b>
+                  展览开幕
+                </li>
+                <li>
+                  <b>10:30</b>
+                  策展人导览
+                </li>
+                <li>
+                  <b>14:00</b>
+                  公众导览
+                </li>
+              </ul>
+            </div>
+            <div class="obj" id="clockface">
+              <div class="timecell">
+                <div class="digit">09</div>
+                <div class="digit closing">08</div>
+                <div class="digit opening">09</div>
+                <i></i>
+              </div>
+              <div class="timecell">
+                <div class="digit">00</div>
+                <div class="digit closing">59</div>
+                <div class="digit opening">00</div>
+                <i></i>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <button id="propAction" tabindex="-1" aria-label="查看应用界面"></button>
+      <div class="rail">
+        <div class="railinner wrap">
+          <button id="appback" aria-label="上一个应用">
+            <svg class="i i-ArrowLeft" aria-hidden="true"><use href="#icon-ArrowLeft"></use></svg>
+          </button>
+          <div id="appnav" role="group" aria-label="切换应用">
+            <button data-app="0" aria-label="浏览云盘">
+              <span class="appkey"><img alt="" draggable="false" src="/static/space/drive.svg" /></span>
+              <span>云盘</span>
+            </button>
+            <button data-app="1" aria-label="浏览知识">
+              <span class="appkey"><img alt="" draggable="false" src="/static/space/knowledge.svg" /></span>
+              <span>知识</span>
+            </button>
+            <button data-app="2" aria-label="浏览智能体">
+              <span class="appkey"><img alt="" draggable="false" src="/static/space/agent.svg" /></span>
+              <span>智能体</span>
+            </button>
+            <button data-app="3" aria-label="浏览文页">
+              <span class="appkey"><img alt="" draggable="false" src="/static/space/page.svg" /></span>
+              <span>文页</span>
+            </button>
+            <button data-app="4" aria-label="浏览日程">
+              <span class="appkey"><img alt="" draggable="false" src="/static/space/agenda.svg" /></span>
+              <span>日程</span>
+            </button>
+            <div class="underline"></div>
+          </div>
+          <button id="appnext" aria-label="下一个应用">
+            <svg class="i i-ArrowRight" aria-hidden="true"><use href="#icon-ArrowRight"></use></svg>
+          </button>
+          <button id="appplay" aria-label="播放应用演示">
+            <svg class="i i-Play" aria-hidden="true"><use href="#icon-Play"></use></svg
+            ><svg class="i i-Pause" aria-hidden="true"><use href="#icon-Pause"></use></svg>
+            <span>播放演示</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section id="access" class="access">
+    <div class="wrap pad">
+      <div class="head rise">
+        <h2>在办公室，也在展厅。</h2>
+        <p>工作台部署在团队自己的设备上。</p>
+      </div>
+      <div class="net">
+        <div class="netcopy">
+          <button data-net="0" aria-pressed="true">
+            只在内网用
+            <svg class="i i-ArrowRight" aria-hidden="true"><use href="#icon-ArrowRight"></use></svg>
+          </button>
+          <p>同事连上团队的局域网，打开内网地址，用已有的账号登录工作台。只在办公室使用，可以不开通公网访问。</p>
+          <button data-net="1" aria-pressed="false">
+            在外也能用
+            <svg class="i i-ArrowRight" aria-hidden="true"><use href="#icon-ArrowRight"></use></svg>
+          </button>
+          <p hidden>
+            管理员将组织的网关接入 Cloud。成员用邀请链接添加组织，就能在展厅用原来的账号进入同一个工作台。
+          </p>
+        </div>
+        <div class="map" role="img" aria-label="内网访问示意图">
+          <div class="node laptop">
+            <svg class="i i-Laptop" aria-hidden="true"><use href="#icon-Laptop"></use></svg>
+            <span>办公室电脑</span>
+          </div>
+          <div class="path a"><s></s></div>
+          <div class="cloud">
+            <svg class="i i-Cloud" aria-hidden="true"><use href="#icon-Cloud"></use></svg>
+            <span>Cloud</span>
+          </div>
+          <div class="path b"><s></s></div>
+          <div class="node host">
+            <svg class="i i-Server" aria-hidden="true"><use href="#icon-Server"></use></svg>
+            <span>团队设备</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section id="faq" class="wrap pad faq">
+    <h2 class="rise">常见问题</h2>
+    <div class="answers">
+      <details open>
+        <summary>可以先看看实际的应用吗？</summary>
+        <div>
+          <p>
+            可以。
+            <a href="#apps">应用展示</a>
+            里有桌面和手机界面，点开可以放大。筹展故事使用虚构的示例资料。
+          </p>
+        </div>
+      </details>
+      <details>
+        <summary>AI通能查到哪些资料？</summary>
+        <div>
+          <p>
+            取决于团队接入了哪些应用，以及你在应用里能查看哪些内容。可以打开搜索结果中的正文预览，核对具体出处。
+          </p>
+        </div>
+      </details>
+      <details>
+        <summary>只在办公室使用，需要连接公网吗？</summary>
+        <div><p>可以只用局域网。团队的工作台和网关正常运行时，同事通过内网地址就能登录。</p></div>
+      </details>
+      <details>
+        <summary>第一次在外面登录，要准备什么？</summary>
+        <div>
+          <p>
+            先确认组织已开通公网访问。打开管理员发来的邀请链接或扫描二维码，确认添加组织，再使用邮箱或工号和密码登录。
+          </p>
+        </div>
+      </details>
+      <details>
+        <summary>怎么预约团队演示？</summary>
+        <div>
+          <p>
+            留下工作邮箱，也可以写下你想了解的场景，团队会通过邮件联系你确认时间。
+            <button data-action="book">
+              预约演示
+              <svg class="i i-ArrowUpRight" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg>
+            </button>
+          </p>
+        </div>
+      </details>
+    </div>
+  </section>
+</main>
+<footer>
+  <div class="wrap">
+    <div class="footTop">
+      <h2>换一个你们的项目试试。</h2>
+      <button class="btn" data-action="book">
+        预约演示
+        <svg class="i i-ArrowUpRight" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg>
+      </button>
+    </div>
+    <div class="word" aria-hidden="true">
+      Aithru<span>.</span>
+    </div>
+    <div class="footNav">
+      <span>AI通　·　Aithru</span>
+      <div class="preferences">
+        <div role="group" aria-label="语言">
+          <button lang="zh-CN" data-locale="zh-CN">中文</button>
+          <button lang="en-US" data-locale="en-US">English</button>
+          <button lang="ja-JP" data-locale="ja-JP">日本語</button>
+        </div>
+        {{template "theme"}}
+      </div>
+      <a href="/admin/login">
+        Cloud 管理员登录
+        <svg class="i i-ArrowUpRight" aria-hidden="true"><use href="#icon-ArrowUpRight"></use></svg>
+      </a>
+      <a href="#start">
+        回到顶部
+        <svg class="i i-ArrowUp" aria-hidden="true"><use href="#icon-ArrowUp"></use></svg>
+      </a>
+    </div>
+  </div>
+</footer>
+
+<dialog id="viewer" aria-labelledby="viewer-title">
+  <div class="viewHeader">
+    <strong id="viewer-title" aria-live="polite"></strong>
+    <button data-step="-1" aria-label="上一张">
+      <svg class="i i-ArrowLeft" aria-hidden="true"><use href="#icon-ArrowLeft"></use></svg>
+    </button>
+    <button data-step="1" aria-label="下一张">
+      <svg class="i i-ArrowRight" aria-hidden="true"><use href="#icon-ArrowRight"></use></svg>
+    </button>
+    <button data-close aria-label="关闭" autofocus>
+      <svg class="i i-X" aria-hidden="true"><use href="#icon-X"></use></svg>
+    </button>
+  </div>
+  <div class="capture"><img alt="" draggable="false" /></div>
+</dialog>
+<dialog id="formbox" aria-labelledby="caption">
+  <button class="close" data-close aria-label="关闭">
+    <svg class="i i-X" aria-hidden="true"><use href="#icon-X"></use></svg>
+  </button>
+  <form id="demo" method="post" action="/api/demo">
+    <h2 id="caption">预约演示</h2>
+    <p>留下工作邮箱，我们会联系你确认演示时间。</p>
+    <label>
+      <span>工作邮箱</span>
+      <input
+        name="email"
+        type="email"
+        autofocus
+        maxlength="254"
+        required
+        autocomplete="email"
+        placeholder="name@company.com"
+      />
+    </label>
+    <label>
+      <span>称呼（选填）</span>
+      <input name="name" maxlength="80" autocomplete="name" placeholder="怎么称呼你？" />
+    </label>
+    <label>
+      <span>想了解的内容（选填）</span>
+      <textarea name="topic" maxlength="1000" placeholder="例如，如何让团队一起查找会议纪要？"></textarea>
+    </label>
+    <button type="submit" class="btn blue">提交预约</button>
+    <p role="status"></p>
+  </form>
+</dialog>
+{{end}}
