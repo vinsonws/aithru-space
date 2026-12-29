@@ -21,6 +21,7 @@ import requests
 ROOT = Path(__file__).resolve().parents[2]
 PLATFORM = ROOT.parent / "aithru-platform"
 HOST = "127.0.0.1"
+AGENT_DIST = os.getenv("SPACE_TEST_AGENT_DIST")
 
 
 class Static(SimpleHTTPRequestHandler):
@@ -34,6 +35,51 @@ class Static(SimpleHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+
+class Agent(SimpleHTTPRequestHandler):
+    """Real production module, disposable sharing API. A code proof works once."""
+    proof = "v1:abc:+/=="
+
+    def __init__(self, *args):
+        super().__init__(*args, directory=AGENT_DIST)
+
+    def reply(self, value, status=200):
+        assert not self.headers.get("Cookie") and not self.headers.get("Authorization")
+        body = json.dumps(value).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path.startswith("/modules/"):
+            return super().do_GET()
+        if self.path.startswith("/api/v1/bot/"):
+            # The signed-in Platform shell also probes the Agent companion.
+            assert self.headers.get("X-Aithru-User-Id")
+            return self.reply({"data": []})
+        if not self.path.startswith("/shared/api/"):
+            return self.send_error(404)
+        assert self.path.startswith("/shared/api/threads/")
+        resource = self.path.rsplit("/", 1)[1]
+        member = self.headers.get("X-Aithru-User-Id")
+        if resource == "with_code":
+            assert not member
+            if self.headers.get("X-Agent-Access-Proof") != self.proof or self.server.revoked:
+                return self.reply({"error":{"code":"AITHRU_SHARE_CODE_REQUIRED"}}, 403)
+            self.server.revoked = True
+        self.reply({"id":resource, "title":"Member view" if member else "Visitor view",
+                    "messages":[{"id":"message","role":"assistant","text":"Authorized conversation text"}]})
+
+    def do_POST(self):
+        assert self.path == "/shared/api/threads/with_code/verify-code"
+        assert not self.headers.get("X-Aithru-User-Id")
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if body == {"code":"ABCD"}:
+            return self.reply({"accessProof":self.proof, "expiresAt":"2099-01-01T00:00:00Z"})
+        self.reply({"error":{"code":"AITHRU_SHARE_CODE_INVALID"}}, 403)
 
 
 def stop(p):
@@ -99,7 +145,7 @@ def suite(stack, tmp):
             try:
                 if ready(client.get(url, timeout=2)):
                     return
-            except requests.ConnectionError:
+            except (requests.ConnectionError, requests.Timeout):
                 pass
             time.sleep(.2)
         raise TimeoutError(url)
@@ -120,7 +166,7 @@ def suite(stack, tmp):
         def launch_backend(binary, label):
             return start(name+label, ["java", "-Xmx384m", "-XX:ActiveProcessorCount=2",
                         "-jar", binary, "--server.address="+HOST, "--aithru.space.gateway=http://"+management],
-                        PORT=ports[offset], AITHRU_DB_USERNAME=user,
+                        PORT=ports[offset], AITHRU_DB_USERNAME=user, AITHRU_MODULE_APPS="agent" if AGENT_DIST else "",
                         AITHRU_DB_URL=f"jdbc:postgresql://{HOST}:5432/{local}",
                         AITHRU_KEY_ENCRYPTION_SECRET=secret)
         previous_jar = os.getenv("SPACE_PREVIOUS_PLATFORM_JAR") if name=="west" else None
@@ -147,6 +193,20 @@ def suite(stack, tmp):
             wait(backend, "http://"+api+"/api/system/bootstrap/status")
             assert identities()==original and org.encode() in original
             print("PASS previous Platform database upgraded in place, organization and membership preserved")
+        if AGENT_DIST and name == "west":
+            agent = ThreadingHTTPServer((HOST, 0), Agent)
+            agent.revoked = False
+            stack.callback(agent.server_close)
+            threading.Thread(target=agent.serve_forever, daemon=True).start()
+            stack.callback(agent.shutdown)
+            subprocess.run(["psql", "-h", HOST, "-d", local, "-X", "-v", "ON_ERROR_STOP=1",
+                            "-v", f"endpoint=http://{HOST}:{agent.server_port}", "-v",
+                            "manifest="+(Path(AGENT_DIST)/"manifest.json").read_text()], text=True, check=True, input="""
+                INSERT INTO app_application(id,"key",name,status,app_type,integration_mode,gateway_endpoint,sort_order,created_at,updated_at)
+                VALUES('fixture-agent','agent','Agent','active','internal','module',:'endpoint',1,now(),now());
+                INSERT INTO app_manifest_version(id,app_id,version,manifest_hash,manifest_json,status,created_at)
+                VALUES('fixture-agent-v1','fixture-agent','1','fixture',:'manifest','active',now());
+            """)
         admin("organizations", Org=name, Name=name.title())
         def register(previous=None):
             label = name + ("-new" if previous else "")
@@ -164,7 +224,7 @@ def suite(stack, tmp):
                     args.extend(["-registration-code-file",code])
                 return start(label+"-gateway",args,GATEWAY_PLATFORM_API_URL="http://"+api,
                              GATEWAY_PLATFORM_WEB_URL=f"http://{HOST}:{web.server_port}",
-                             GATEWAY_MANAGEMENT_HOST=management)
+                             GATEWAY_MANAGEMENT_HOST=management, GATEWAY_ALLOW_LOOPBACK_APPS="true" if AGENT_DIST else "false")
 
             def decide(action):
                 wait(gateway,status,lambda r:r.json().get("connection")=="pairing")

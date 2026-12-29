@@ -6,6 +6,8 @@ import (
 	"html/template"
 	"log"
 	"net/http"
+
+	"github.com/vinsonws/aithru-space/shared/workspace"
 )
 
 //go:embed login.html login-assets
@@ -23,10 +25,16 @@ func Mount(mux *http.ServeMux, cloud bool) {
 	mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		var org, next string
+		if cloud {
+			org, next = workspace.LoginTarget(r.URL.Query().Get("next"))
+			w.Header().Set("Referrer-Policy", "no-referrer")
+		}
 		if err := page.Execute(w, struct {
-			Cloud  bool
-			Prefix string
-		}{cloud, prefix}); err != nil {
+			Cloud           bool
+			Prefix          string
+			TargetOrg, Next string
+		}{cloud, prefix, org, next}); err != nil {
 			log.Printf("render member login: %v", err)
 		}
 	})

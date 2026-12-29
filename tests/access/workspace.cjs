@@ -1,11 +1,19 @@
 const { chromium } = require(process.cwd() + "/node_modules/playwright");
 const assert = require("node:assert/strict");
 const { SPACE_TEST_CLOUD: cloud, SPACE_TEST_LAN: lan, SPACE_TEST_PASSWORD: password } = process.env;
-async function login(page, secret = password) {
+async function login(page, secret = password, target) {
+  const source = new URL(page.url()).origin;
+  const expected = target || (source === cloud ? cloud + "/o/east/space/apps" : source + "/space/apps");
+  const catalog = source === cloud && !target
+    ? page.waitForResponse(cloud + "/o/east/space/api/portal/apps") : null;
   await page.fill("#identifier", "admin@example.com");
   await page.fill("#password", secret);
   await page.click("#login [type=submit]");
-  await page.waitForURL("**/space/apps");
+  await page.waitForURL(expected);
+  if (catalog) {
+    assert.equal((await catalog).status(), 200);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  }
 }
 async function checkRegistration(browser) {
   const context = await browser.newContext({ignoreHTTPSErrors:true,locale:"zh-CN"});
@@ -30,6 +38,21 @@ async function checkRegistration(browser) {
   await page.click("#aSubmit");
   await page.getByRole("heading", {name:"运行总览"}).waitFor();
   assert.equal(await page.textContent("#online-count"), "2 / 2");
+  const navigation = page.locator("#admin-nav");
+  const toggle = page.locator("#nav-toggle");
+  assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+  await toggle.click();
+  assert(await navigation.evaluate(el => el.inert));
+  await navigation.waitFor({state:"hidden"});
+  await page.reload();
+  await page.getByRole("heading", {name:"运行总览"}).waitFor();
+  assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+  await toggle.click();
+  await navigation.waitFor();
+  // The chart is redrawn by ResizeObserver while the pane is opening.
+  await navigation.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
+  assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+  assert(!await navigation.evaluate(el => el.inert));
   await page.getByRole("button", {name:"近 30 天"}).click();
   const trend = page.getByRole("img", {name:"近 30 天连接趋势"});
   await trend.waitFor();
@@ -74,6 +97,7 @@ async function checkRegistration(browser) {
   await page.click('.log-tabs [data-category="connection"]');
   await issued.first().waitFor({state:"hidden"});
   await online.first().waitFor();
+  assert.match(await online.first().locator("time").evaluate(el => getComputedStyle(el).fontFamily), /JetBrains Mono/);
   await page.click('.log-tabs [data-category="credential"]');
   await issued.first().waitFor();
   assert.equal(await online.count(), 0);
@@ -122,6 +146,23 @@ async function checkRegistration(browser) {
   await page.goto(cloud + "/admin/orgs/east");
   await page.locator("#org-gateway").waitFor();
   await page.getByRole("img", {name:"组织近 7 天连接"}).waitFor();
+  // With the sidebar open, this leaves just under 650px for the detail view.
+  await page.setViewportSize({width:943, height:975});
+  const typography = async el => {
+    await Promise.all(el.getAnimations().map(animation => animation.finished));
+    const style = getComputedStyle(el);
+    return [style.fontSize, style.lineHeight, style.fontWeight, style.fontFamily, style.color];
+  };
+  const titleStyle = await page.locator("#board-title .org-name").evaluate(typography);
+  assert.deepEqual(titleStyle.slice(0, 3), ["14px", "20px", "600"]);
+  assert.deepEqual(titleStyle, await navigation.locator('[aria-current="page"]').evaluate(typography));
+  assert(await page.locator("#panel-orgs").evaluate(panel => {
+    const box = selector => panel.querySelector(selector).getBoundingClientRect();
+    return box("#refresh").top < box("#board-title").bottom &&
+      box("#org-trend").right <= box("#recent-events").left &&
+      box(".credentials .row-actions").bottom <= window.innerHeight &&
+      panel.scrollWidth <= panel.clientWidth + 1;
+  }), "组织详情在中等宽度下并排显示趋势和接入记录，首屏可操作凭证");
   await page.click("#new-binding");
   assert.match(await page.textContent("#grant-hint"), /旧设备将断开/);
   assert.equal(await local.count(), 0);
@@ -149,6 +190,23 @@ async function checkRegistration(browser) {
   await context.close();
   console.log("PASS Cloud organization registration, grant revocation, rotation, mobile detail tabs and binding records");
 }
+async function showInvitation(page) {
+  await page.getByRole("button", {name:"分发邀请"}).click();
+  const dialog = page.getByRole("dialog");
+  const link = new URL(await dialog.getByText(/^https:\/\/.*\/login#add=/).innerText());
+  assert.equal(link.origin, cloud);
+  const code = new URLSearchParams(link.hash.slice(1)).get("add");
+  assert.ok(code);
+  await dialog.getByText(code, {exact:true}).waitFor();
+  return code;
+}
+async function issueInvitation(page, limit) {
+  await page.getByRole("button", {name:"生成邀请"}).click();
+  const dialog = page.getByRole("dialog");
+  if (limit) await dialog.getByRole("spinbutton").fill(limit);
+  await dialog.getByRole("button", {name:"生成邀请"}).click();
+  return showInvitation(page);
+}
 async function run(browser) {
   const context = await browser.newContext({
     locale: "zh-CN",
@@ -165,23 +223,14 @@ async function run(browser) {
       if (r.status() >= 400) console.log(r.status(), new URL(r.url()).pathname);
     });
   }
-  const confirmations = [];
-  admin.on("dialog", async (d) => {
-    confirmations.push(d.message());
-    await d.accept();
-  });
   await admin.goto(lan + "/space/login");
   await login(admin);
   await admin.goto(lan + "/space/admin/space");
-  const limit = admin.locator("input[type=number]").last();
-  await limit.fill("3");
-  await admin.getByText("生成邀请", { exact: true }).click();
-  const code = admin.locator("code").last();
-  const first = await code.innerText();
-  assert.match(confirmations[0], /3/);
+  const dialog = admin.getByRole("dialog");
+  const first = await issueInvitation(admin, "3");
   await admin.reload();
-  assert.equal(await limit.inputValue(), "3");
-  assert.equal(await code.innerText(), first);
+  await admin.getByText("0 / 3 次", {exact:true}).waitFor();
+  assert.equal(await showInvitation(admin), first);
   // Drop the response after Cloud committed the confirmation, then reload.
   await member.route("**/api/organizations/confirm", async route => {
     const upstream = await route.fetch();
@@ -221,17 +270,22 @@ async function run(browser) {
   assert.equal(cookies.length, 3);
   assert.ok(cookies.every((c) => c.httpOnly && c.expires === -1));
   await admin.reload();
-  const revoke = admin.getByText("撤销授权", { exact: true });
+  const grant = admin.getByRole("table").getByRole("button", {name:/^#/});
+  await grant.click();
+  await dialog.getByRole("button", {name:"撤销授权"}).click();
   const sent = admin.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/api/admin/space"));
-  await revoke.click();
+  await dialog.getByRole("button", {name:"确认撤销"}).click();
   const body = (await sent).postDataJSON();
   assert.equal(body.action, "authorization.revoke");
   assert.equal(body.expectedVersion, undefined);
   const result = await (await sent).response();
   assert.equal((await result.json()).status, "succeeded");
-  await admin.getByText("已撤销").waitFor();
-  await revoke.waitFor({ state: "detached" });
-  assert.equal(await code.innerText(), first);
+  await admin.getByRole("table").getByText("已撤销").waitFor();
+  await grant.click();
+  await dialog.getByText("撤销时间").waitFor();
+  assert.equal(await dialog.getByRole("button", {name:"撤销授权"}).count(), 0);
+  await admin.keyboard.press("Escape");
+  assert.equal(await showInvitation(admin), first);
   await member.reload();
   assert.equal((await member.request.get(cloud + "/api/organizations")).status(), 200);
   assert.equal((await (await member.request.get(cloud + "/api/organizations")).json()).current, "east");
@@ -267,21 +321,29 @@ async function run(browser) {
   assert.deepEqual((await orgs(page)).organizations,[]);
   await shared.close();
   // Third redemption exhausted the invitation while the admin view was idle.
-  const copies = confirmations.length;
-  await admin.getByText("复制添加码",{exact:true}).click();
-  await code.waitFor({state:"detached"});
-  assert.equal(confirmations.length,copies);
-  await admin.getByText("重置邀请",{exact:true}).click();
-  await code.waitFor();
+  await admin.evaluate(() => {
+    window.copied = false;
+    navigator.clipboard.writeText = async () => { window.copied = true; };
+  });
+  await dialog.getByRole("button", {name:"复制添加码"}).click();
+  await dialog.waitFor({state:"detached"});
+  await admin.getByText("邀请次数已用尽").waitFor();
+  assert.equal(await admin.evaluate(() => window.copied), false);
+  await admin.getByRole("button", {name:"重置邀请"}).click();
+  assert.equal(await dialog.getByRole("spinbutton").inputValue(), "3");
+  await dialog.getByRole("button", {name:"重置邀请"}).click();
+  assert.notEqual(await showInvitation(admin), first);
   const second = await context.newPage();
-  second.on("dialog", d=>d.accept());
   await second.goto(lan+"/space/admin/space");
-  await second.getByText("停止添加",{exact:true}).click();
-  await second.getByText("生成邀请",{exact:true}).waitFor();
+  await second.getByRole("button", {name:"更多邀请操作"}).click();
+  await second.getByRole("menuitem", {name:"停止添加"}).click();
+  await second.getByRole("dialog").getByRole("button", {name:"停止添加"}).click();
+  await second.getByRole("button", {name:"生成邀请"}).waitFor();
   let downloaded = false;
   admin.on("download",()=>{downloaded=true;});
-  await admin.getByText("下载二维码",{exact:true}).click();
-  await code.waitFor({state:"detached"});
+  await dialog.getByRole("button", {name:"下载二维码"}).click();
+  await dialog.waitFor({state:"detached"});
+  await admin.getByText("已停止添加", {exact:true}).waitFor();
   assert.ok(!downloaded);
   await second.close();
   console.log("PASS exhausted and stopped invitations cannot be redistributed");
@@ -315,16 +377,58 @@ async function run(browser) {
   const manager = await browser.newContext({locale:"zh-CN"});
   manager.setDefaultTimeout(15000);
   const owner = await manager.newPage();
-  owner.on("dialog", dialog=>dialog.accept());
   await owner.goto(west+"/space/login");
   await login(owner,westPassword);
   await owner.goto(west+"/space/admin/space");
-  await owner.getByText("生成邀请",{exact:true}).click();
-  const secondCode = await owner.locator("code").last().innerText();
+  const secondCode = await issueInvitation(owner);
   await member.goto(cloud+"/login");
   await login(member);
   const before = await orgs(member);
   assert.equal(before.current,"east");
+  const westBase = cloud + "/o/west/space";
+  const westShare = westBase + "/apps/agent/shared/threads/thread_manage";
+  const sharedEntry = westBase + "/api/portal/apps/agent/shared-entry?abi=1";
+  const hasAgent = !!process.env.SPACE_TEST_AGENT_DIST;
+  async function openShare(page) {
+    const probe = page.waitForResponse(westBase + "/api/auth/session/restore");
+    const entry = page.waitForResponse(sharedEntry);
+    assert.equal((await page.goto(westShare)).status(), 200);
+    assert.equal((await probe).status(), 401);
+    assert.equal((await entry).status(), hasAgent ? 200 : 404);
+    if (hasAgent) await page.getByText("Visitor view", {exact:true}).waitFor();
+    assert.equal(page.url(), westShare);
+  }
+  const guests = await browser.newContext({locale:"zh-CN", ignoreHTTPSErrors:true});
+  guests.setDefaultTimeout(15000);
+  const guest = await guests.newPage();
+  await openShare(guest);
+  if (hasAgent) {
+    const coded = westShare.replace("thread_manage","with_code");
+    await guest.goto(coded);
+    const code = guest.getByLabel("提取码", {exact:true});
+    const view = guest.getByRole("button", {name:"访问资源"});
+    const content = guest.getByText("Authorized conversation text", {exact:true});
+    await code.fill("WXYZ");
+    await view.click();
+    await guest.getByText(/提取码错误或已失效/).waitFor();
+    assert.equal(await content.count(), 0);
+    await code.fill("abcd");
+    await view.click();
+    await content.waitFor();
+    assert.equal(guest.url(), coded);
+    await guest.evaluate(() => dispatchEvent(new Event("focus")));
+    await code.waitFor();
+    assert.equal(await content.count(), 0);
+    console.log("PASS Agent shared module, wrong code, proof, focus recheck after revocation");
+  }
+  assert.ok(!(await guests.cookies(cloud)).some(c=>c.name.startsWith("__Host-space-")));
+  await guests.close();
+  await openShare(member);
+  assert.equal((await orgs(member)).generation, before.generation);
+  const signIn = member.getByRole("button", {name:"登录", exact:true});
+  await signIn.click();
+  await member.getByText("此链接属于 west，请先用该组织的添加码添加。").waitFor();
+  assert.equal((await orgs(member)).generation, before.generation);
   await member.goto(cloud+"/login#add="+secondCode);
   await member.getByText("确认添加",{exact:true}).click();
   const westEntry = member.getByRole("button",{name:/West · west/});
@@ -332,10 +436,32 @@ async function run(browser) {
   const added = await orgs(member);
   assert.equal(added.generation,before.generation);
   assert.equal(added.organizations.length,2);
-  member.once("dialog",dialog=>dialog.accept());
+  await openShare(member);
+  await signIn.click();
+  await member.getByText("此链接属于 west，请选择该组织继续。").waitFor();
+  member.once("dialog", dialog => dialog.dismiss());
   await westEntry.click();
-  await login(member,westPassword);
+  assert.equal((await orgs(member)).generation, before.generation);
+  member.once("dialog", dialog => dialog.accept());
+  await westEntry.click();
+  // West's local slug is tokyo. Without an Agent build, discovery returns 404.
+  const lookup = member.waitForResponse(sharedEntry);
+  await login(member, westPassword, westShare);
+  assert.equal((await lookup).status(), hasAgent ? 200 : 404);
+  if (hasAgent) await member.getByText("Member view", {exact:true}).waitFor();
+  // Restoring a session must not interpret part of the resource ID as ?manage=1.
+  const restored = member.waitForResponse(sharedEntry);
+  await member.goto(cloud + "/login?next=" + encodeURIComponent(new URL(westShare).pathname));
+  await member.waitForURL(westShare);
+  assert.equal((await restored).status(), hasAgent ? 200 : 404);
+  if (hasAgent) await member.getByText("Member view", {exact:true}).waitFor();
+  await member.evaluate(() => document.fonts.ready.then(() => undefined));
   assert.equal((await orgs(member)).current,"west");
+  assert.equal((await member.request.get(cloud + "/o/east/space/api/portal/apps")).status(),409);
+  assert.equal((await member.request.post(cloud + "/o/east/space/api/auth/session/logout", {
+    headers:{Origin:cloud, "X-Space-Generation":(await orgs(member)).generation}, data:{},
+  })).status(),409);
+  console.log("PASS cancel and confirm organization switch, share return and stale workspace isolation");
   const old = await member.request.post(cloud+"/api/auth/logout",{
     headers:{Origin:cloud,"X-Space-Generation":before.generation}, data:{},
   });
@@ -343,6 +469,10 @@ async function run(browser) {
   assert.equal((await orgs(member)).current,"west");
   await logout(member);
   assert.equal((await orgs(member)).organizations.length,2);
+  await openShare(member);
+  await signIn.click();
+  await member.waitForSelector("#identifier");
+  assert.match(await member.locator("#organizations").innerText(), /West · west/);
   await manager.close();
   console.log("PASS two organizations, no login on addition, old tab cannot log out replacement");
   await context.clearCookies({name:"AITHRU_GATEWAY"});
@@ -365,6 +495,7 @@ async function run(browser) {
       await page.getByText(process.env.SPACE_TEST_ORG==="west" ? /West .*tokyo.*west/ : /East .*east.*east/).waitFor();
       const cancel = process.argv.includes("cancel");
       await page.getByRole("button",{name:cancel ? "取消接入" : "确认接入"}).click();
+      if (!cancel) await page.getByRole("dialog").getByRole("button", {name:"确认接入"}).click();
       await page.getByText(cancel ? /已取消本机接入/ : /已确认，请稍后刷新/).waitFor();
       console.log(cancel ? "PASS LAN administrator cancelled pending pairing" :
         "PASS LAN organization administrator pairing before Cloud tunnel");
@@ -374,12 +505,10 @@ async function run(browser) {
       const context = await browser.newContext({locale:"zh-CN", ignoreHTTPSErrors:true});
       context.setDefaultTimeout(12000);
       const admin = await context.newPage();
-      admin.on("dialog", d => d.accept());
       await admin.goto(lan + "/space/login");
       await login(admin);
       await admin.goto(lan + "/space/admin/space");
-      await admin.getByText("生成邀请", {exact:true}).click();
-      const code = await admin.locator("code").last().innerText();
+      const code = await issueInvitation(admin);
       const member = await context.newPage();
       await member.goto(cloud + "/login#add=" + code);
       await member.getByText("确认添加", {exact:true}).click();

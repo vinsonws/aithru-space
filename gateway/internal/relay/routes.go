@@ -133,6 +133,10 @@ func NewRoutes(upstreams map[string]string, platformAPI string) (Routes, error) 
 		}
 		server := &http.Server{
 			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if len(r.Header.Values(guestHeader)) != 0 {
+					s.serveCloudShare(w, r)
+					return
+				}
 				if name == "platform" {
 					r.Header.Del("X-Space-Local-Org-Id")
 					if id := s.management.mapping.Load(); id != nil {
@@ -221,7 +225,10 @@ func upstreamResponse(u *url.URL, prefix string, app bool) func(*http.Response) 
 	redirect := redirectToMount(u, prefix)
 	return func(resp *http.Response) error {
 		resp.Header.Del(sessionHeader)
-		if app {
+		if resp.Request != nil && resp.Request.Context().Value(cloudShare{}) != nil {
+			resp.Header.Del("Set-Cookie")
+			resp.Header.Set("Cache-Control", "private, no-store")
+		} else if app {
 			resp.Header.Del("Set-Cookie")
 		}
 		return redirect(resp)

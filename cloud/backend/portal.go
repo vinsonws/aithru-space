@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/vinsonws/aithru-space/shared/credential"
+	"github.com/vinsonws/aithru-space/shared/workspace"
 )
 
 func configuredPublicURL() (*url.URL, error) {
@@ -39,7 +40,7 @@ type requestIDKey struct{}
 var validRequestID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$`)
 
 func (c *cloud) siteHandler(control http.Handler) http.Handler {
-	workspace := http.StripPrefix("/space", http.HandlerFunc(c.portal))
+	legacy := http.StripPrefix("/space", http.HandlerFunc(c.legacyWorkspace))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := r.Header.Get("X-Request-ID")
 		if !validRequestID.MatchString(id) {
@@ -52,16 +53,12 @@ func (c *cloud) siteHandler(control http.Handler) http.Handler {
 			failure(w, http.StatusMisdirectedRequest, "INVALID_REQUEST", "unknown Space host")
 			return
 		}
+		path := r.URL.EscapedPath()
 		switch {
-		case r.URL.EscapedPath() == "/space":
-			dest := *r.URL
-			dest.Path = "/space/"
-			http.Redirect(w, r, dest.RequestURI(), http.StatusPermanentRedirect)
-		case strings.HasPrefix(r.URL.EscapedPath(), "/space/"):
-			workspace.ServeHTTP(w, r)
-		case strings.HasPrefix(r.URL.EscapedPath(), "/assets/"):
-			// Platform bundles and fonts use absolute asset URLs.
-			c.portal(w, r)
+		case strings.HasPrefix(path, "/o/"):
+			c.publicWorkspace(w, r)
+		case path == "/space" || strings.HasPrefix(path, "/space/"):
+			legacy.ServeHTTP(w, r)
 		default:
 			control.ServeHTTP(w, r)
 		}
@@ -74,25 +71,7 @@ const memberFrom = ` FROM remote_session s JOIN gateway_binding b ON b.id=s.bind
 const activeMember = memberFrom + " AND s.token_digest=$1"
 const activeForCookie = memberFrom + " AND s.token_digest=$5"
 
-var safeNext = regexp.MustCompile(`^/space/(apps(/[a-z0-9][a-z0-9._~-]{0,99})?|sharing([?]tab=(links|received))?)$`)
-var appReturn = regexp.MustCompile(`^/apps/[a-z0-9][a-z0-9._~-]{0,99}$`)
-
-func loginReturn(r *http.Request) string {
-	if r.Method != "GET" {
-		return "/login"
-	}
-	path := r.URL.Path
-	if path == "/sharing" {
-		if tab := r.URL.Query().Get("tab"); tab == "links" || tab == "received" {
-			path += "?tab=" + tab
-		}
-	} else if !appReturn.MatchString(path) {
-		return "/login"
-	}
-	return "/login?next=" + url.QueryEscape("/space"+path)
-}
-
-func (c *cloud) portal(w http.ResponseWriter, r *http.Request) {
+func (c *cloud) portal(w http.ResponseWriter, r *http.Request, org string) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	if r.URL.Path == "/api/auth/session" && r.Method != http.MethodGet {
@@ -105,21 +84,68 @@ func (c *cloud) portal(w http.ResponseWriter, r *http.Request) {
 			failure(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed")
 			return
 		}
-		dest := "/login"
-		if next := r.URL.Query().Get("next"); safeNext.MatchString(next) {
-			dest += "?next=" + url.QueryEscape(next)
+		requested, next := workspace.LoginTarget(r.URL.Query().Get("next"))
+		if requested != org {
+			next = "/apps"
 		}
-		http.Redirect(w, r, dest, http.StatusSeeOther)
+		http.Redirect(w, r, loginReturn(org, next), http.StatusSeeOther)
 		return
 	}
 	origin := r.Header.Get("Origin")
 	u, _ := url.Parse(origin)
 	changesState := r.Method != http.MethodGet && r.Method != http.MethodHead
 	if changesState || r.Header.Get("Upgrade") != "" {
-		if !samePublicOrigin(u, c.publicURL) {
+		if len(r.Header.Values("Origin")) != 1 || !samePublicOrigin(u, c.publicURL) {
 			failure(w, http.StatusForbidden, "ACCESS_DENIED", "origin rejected")
 			return
 		}
+	}
+	token := cookie(r, "member")
+	type portalBinding struct {
+		id, ref, grant, code string
+		temporary            bool
+	}
+	resolveBinding := func(ctx context.Context) (portalBinding, error) {
+		var target portalBinding
+		if token == "" {
+			return target, sql.ErrNoRows
+		}
+		err := c.db.QueryRowContext(ctx, "SELECT b.id, s.id,s.grant_id,o.org_code,s.temporary"+activeMember, credential.Digest(token)).Scan(&target.id, &target.ref, &target.grant, &target.code, &target.temporary)
+		return target, err
+	}
+	target, err := resolveBinding(r.Context())
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		appError(w, err)
+		return
+	}
+	guest := err != nil || target.code != org
+	if guest && guestRequest(r) {
+		// The link selects the organization. Never borrow the viewer's other
+		// login, even for a single resource or a long-running download.
+		resolveBinding = func(ctx context.Context) (portalBinding, error) {
+			guest := portalBinding{code: org}
+			err := c.db.QueryRowContext(ctx, `SELECT b.id FROM gateway_binding b JOIN organization o ON o.id=b.org_id
+				WHERE o.org_code=$1 AND o.enabled AND b.state='active'`, org).Scan(&guest.id)
+			return guest, err
+		}
+		target, err = resolveBinding(r.Context())
+		if errors.Is(err, sql.ErrNoRows) {
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil {
+			appError(w, err)
+			return
+		}
+	} else if guest {
+		if workspaceNavigation(r, org) {
+			http.Redirect(w, r, loginReturn(org, pageDestination(r.URL)), http.StatusSeeOther)
+		} else if err == nil && !shareProbe(r) {
+			failure(w, 409, "STALE_SESSION", "当前登录与链接中的组织不一致")
+		} else {
+			failure(w, 401, "AITHRU_AUTH_INVALID_TOKEN", "请重新登录组织")
+		}
+		return
 	}
 	if r.URL.Path == "/api/auth/session/logout" {
 		if r.Method != http.MethodPost {
@@ -129,30 +155,7 @@ func (c *cloud) portal(w http.ResponseWriter, r *http.Request) {
 		c.memberLogout(w, r)
 		return
 	}
-	token := cookie(r, "member")
-	type portalBinding struct {
-		id, ref, grant, code string
-		temporary            bool
-	}
-	resolveBinding := func(ctx context.Context) (portalBinding, error) {
-		var target portalBinding
-		err := c.db.QueryRowContext(ctx, "SELECT b.id, s.id,s.grant_id,o.org_code,s.temporary"+activeMember, credential.Digest(token)).Scan(&target.id, &target.ref, &target.grant, &target.code, &target.temporary)
-		return target, err
-	}
-	target, err := resolveBinding(r.Context())
 	binding := target.id
-	if errors.Is(err, sql.ErrNoRows) {
-		if r.Method == "GET" && (r.Header.Get("Sec-Fetch-Mode") == "navigate" || r.URL.Path == "/apps") {
-			http.Redirect(w, r, loginReturn(r), 303)
-		} else {
-			failure(w, 401, "AITHRU_AUTH_INVALID_TOKEN", "请重新登录组织")
-		}
-		return
-	}
-	if err != nil {
-		appError(w, err)
-		return
-	}
 	generation := r.Header.Get("X-Space-Generation")
 	if r.Header.Get("Upgrade") != "" {
 		// Browser WebSocket constructors cannot set a custom HTTP header.
@@ -162,7 +165,7 @@ func (c *cloud) portal(w http.ResponseWriter, r *http.Request) {
 		r.URL.RawQuery = q.Encode()
 	}
 	required := r.Header.Get("Upgrade") != "" || changesState && r.URL.Path != "/api/auth/session/restore"
-	if (required || generation != "") && generation != target.ref {
+	if !guest && (required || generation != "") && generation != target.ref {
 		failure(w, 409, "STALE_SESSION", "登录已切换，请刷新页面")
 		return
 	}
@@ -216,14 +219,17 @@ func (c *cloud) portal(w http.ResponseWriter, r *http.Request) {
 		}()
 		r = r.WithContext(ctx)
 	}
-	box := cookie(r, "gateway")
-	handle, err := openGateway(token, box)
-	if err != nil || handle == "" {
-		if !c.invalidateMember(w, r, token, target.ref) {
+	var box, handle string
+	if !guest {
+		box = cookie(r, "gateway")
+		handle, err = openGateway(token, box)
+		if err != nil || handle == "" {
+			if !c.invalidateMember(w, r, token, target.ref) {
+				return
+			}
+			failure(w, 401, "AITHRU_AUTH_INVALID_TOKEN", "请重新登录组织")
 			return
 		}
-		failure(w, 401, "AITHRU_AUTH_INVALID_TOKEN", "请重新登录组织")
-		return
 	}
 	stats, finish := c.traffic.start(target.code, a.protocol, r)
 	defer finish()
@@ -232,6 +238,12 @@ func (c *cloud) portal(w http.ResponseWriter, r *http.Request) {
 		p.Out.URL.Scheme = "http"
 		p.Out.URL.Host = "platform"
 		p.Out.Host = "platform"
+		if guest {
+			setGuestHeaders(p.Out, binding)
+			return
+		}
+		p.Out.Header.Del("X-Space-Guest")
+		p.Out.Header.Del("X-Space-Share")
 		if samePublicOrigin(u, c.publicURL) {
 			p.Out.Header.Set("Origin", "http://platform")
 		}
@@ -258,16 +270,31 @@ func (c *cloud) portal(w http.ResponseWriter, r *http.Request) {
 		if resp.StatusCode != http.StatusSwitchingProtocols && resp.Body != nil {
 			resp.Body = meter{resp.Body, &stats.downloaded}
 		}
-		// Gateway normalizes same-upstream redirects to root-relative paths.
-		if loc, err := url.Parse(resp.Header.Get("Location")); err == nil && loc.Scheme == "" && loc.Host == "" &&
-			strings.HasPrefix(loc.EscapedPath(), "/") && !strings.HasPrefix(loc.EscapedPath(), "//") && loc.Path != "/login" {
-			resp.Header.Set("Location", "/space"+loc.String())
+		workspaceHeaders(resp.Header, org)
+		resp.Header.Del("Clear-Site-Data")
+		if guest {
+			resp.Header.Del("Cache-Control")
+			resp.Header.Del("Set-Cookie")
+			resp.Header.Del("Referrer-Policy")
+			for key := range resp.Header {
+				if strings.HasPrefix(key, "X-Space-") {
+					resp.Header.Del(key)
+				}
+			}
+			return nil
+		}
+		// A hosted app can open its socket using the same non-secret generation
+		// as its SDK request. Never forward a generation supplied by the app.
+		resp.Header.Del("X-Space-Generation")
+		if strings.HasPrefix(r.URL.Path, "/_apps/") && r.Method == "POST" && resp.StatusCode/100 == 2 {
+			resp.Header.Set("X-Space-Generation", target.ref)
 		}
 		if cacheableBuildAsset(r, resp) {
 			// One Cloud origin serves multiple organizations. Never reuse across logins.
 			w.Header().Set("Cache-Control", "private, max-age=86400, immutable")
 			w.Header().Add("Vary", "Cookie")
 		}
+		resp.Header.Del("Cache-Control")
 		cookies := resp.Cookies()
 		resp.Header.Del("Set-Cookie")
 		for _, ck := range cookies {
@@ -288,8 +315,6 @@ func (c *cloud) portal(w http.ResponseWriter, r *http.Request) {
 				resp.Header.Add("Set-Cookie", ck.String())
 			}
 		}
-		resp.Header.Del("Cache-Control")
-		resp.Header.Del("Clear-Site-Data")
 		return nil
 	}, ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
 		failure(w, 502, "GATEWAY_UNAVAILABLE", "无法通过组织出口访问 Platform")

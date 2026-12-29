@@ -88,27 +88,33 @@
       <g id="i-calendar"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18"/></g>
     </defs>
   </svg>
+  <header class="identity">
+    <a href="/admin/" id="adminHome" aria-label="Cloud 管理中心">
+      <span class="nav-brand"><b class="monogram">AT</b><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-overview"/></svg></span>
+      <span class="nav-label"><span>Cloud 管理中心</span></span>
+    </a>
+    <button id="nav-toggle" aria-controls="admin-nav" aria-label="收起导航" aria-expanded="true">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-side"/></svg>
+    </button>
+  </header>
   <dialog id="admin-nav" aria-label="Cloud 管理中心">
-    <div class="identity">
-      <a href="/admin/" id="adminHome"><b class="monogram">AT</b>
+    <div class="nav-content">
+      <div class="drawer-head">
         Cloud 管理中心
-      </a>
-      <button class="icon-button" id="close-nav" aria-label="收起导航" title="收起导航">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-side"/></svg>
-      </button>
+        <button id="close-nav" aria-label="收起导航">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+        </button>
+      </div>
+      <nav aria-label="后台导航" inert>
+        <button data-panel="overview"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-overview"/></svg>运行总览</button>
+        <button data-panel="orgs"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-orgs"/></svg>组织管理</button>
+        <button data-panel="users"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-users"/></svg>用户活动</button>
+        <button data-panel="records"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-records"/></svg>接入记录</button>
+        <button data-panel="demos"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-calendar"/></svg>演示预约</button>
+      </nav>
     </div>
-    <nav aria-label="后台导航" inert>
-      <button data-panel="overview"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-overview"/></svg>运行总览</button>
-      <button data-panel="orgs"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-orgs"/></svg>组织管理</button>
-      <button data-panel="users"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-users"/></svg>用户活动</button>
-      <button data-panel="records"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-records"/></svg>接入记录</button>
-      <button data-panel="demos"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-calendar"/></svg>演示预约</button>
-    </nav>
   </dialog>
   <main class="admin-main">
-    <button id="open-nav" aria-controls="admin-nav" aria-label="展开导航" title="展开导航">
-      <b class="monogram">AT</b><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-side"/></svg>
-    </button>
     <div class="account">
       {{template "theme"}}
       <details class="popup">
@@ -122,7 +128,7 @@
       <div id="loading" role="status" class="empty"><span>正在加载管理数据…</span><button id="retry" hidden>重试</button></div>
       <section class="panel" id="panel-overview" hidden>
         <div class="panel-head">
-          <h1>运行总览</h1>
+          <h1><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-overview"/></svg>运行总览</h1>
           <div class="panel-tools">
             <span id="updated"></span>
             <div id="rangeTabs" role="group" aria-label="时间范围">
@@ -202,11 +208,12 @@
         <div class="panel-head">
           <div class="title">
             <a id="back-orgs" href="/admin/#orgs" aria-label="返回组织管理" title="返回组织管理" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-next"/></svg><span>组织管理</span></a>
-            <h1><span id="board-title">组织管理</span></h1>
+            <h1><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-orgs"/></svg><span id="board-title">组织管理</span></h1>
             <button id="edit-org" class="icon-button" aria-label="修改组织名称" title="修改组织名称" hidden>
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 4 4M4 21l4.6-1 12-12a2.8 2.8 0 0 0-4-4l-12 12zM13 21h8"/></svg>
             </button>
           </div>
+          <span id="org-enabled" class="status" hidden></span>
           <div class="panel-tools">
             <div id="org-filters" class="panel-tools">
               <label class="search-wrap">
@@ -229,15 +236,15 @@
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-copy"/></svg>
               </button>
             </span>
-            <span id="org-enabled" class="status"></span>
+            <span class="access-time">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-clock"/></svg>
+              <span id="last-access"></span>
+            </span>
           </div>
-          <div class="org-summary">
-            <section class="summary-tile">
-              <div>
-                <h2>当前 Gateway</h2>
-                <div class="gateway-state"><span class="status" id="gateway-status"></span><span id="gateway-protocol"></span></div>
-                <span id="last-access"></span>
-              </div>
+          <div class="gateway-summary">
+            <section>
+              <h2>当前 Gateway</h2>
+              <div class="gateway-state"><span class="status" id="gateway-status"></span><span id="gateway-protocol"></span></div>
             </section>
             <div class="org-totals">
               <button id="view-sessions" aria-label="查看公网会话" title="查看公网会话">公网会话<strong><span id="detail-sessions"></span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-next"/></svg></strong></button>
@@ -270,7 +277,7 @@
       </section>
       <section class="panel activity-panel" id="panel-users" hidden>
         <div class="panel-head">
-          <h1>用户活动</h1>
+          <h1><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-users"/></svg>用户活动</h1>
           <div class="panel-tools" id="user-filter">
             <label>组织<button class="filter" id="user-org" aria-label="选择组织"></button></label>
             <button id="user-refresh" class="icon-button" title="刷新用户活动" aria-label="刷新用户活动"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-refresh"/></svg></button>
@@ -310,7 +317,7 @@
       </section>
       <section class="panel activity-panel" id="panel-records" hidden>
         <div class="panel-head">
-          <h1>接入记录</h1>
+          <h1><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-records"/></svg>接入记录</h1>
           <div class="panel-tools">
             <label>组织<button class="filter" id="log-org" aria-label="选择组织"></button></label>
             <label id="binding-filter" hidden>注册记录<button class="filter" id="log-binding" aria-label="注册记录"></button></label>
@@ -346,7 +353,7 @@
       </section>
       <section class="panel activity-panel" id="panel-demos" hidden>
         <div class="panel-head">
-          <h1>演示预约</h1>
+          <h1><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-calendar"/></svg>演示预约</h1>
           <button class="icon-button" id="demo-refresh" aria-label="刷新演示预约" title="刷新演示预约"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-refresh"/></svg></button>
         </div>
         <div id="leads" aria-live="polite"></div>

@@ -132,7 +132,7 @@ sequenceDiagram
 
 ## 4. 网页、API 与业务 WebSocket
 
-Cloud 成员登录后进入同域 `/space/apps`。Cloud 去掉 `/space` 前缀，经已认证组织的隧道转发给 Gateway。gateway 根据请求目标和本地配置连接应用。保留目标应用需要的用户凭证，在转入上游前剥离 space 自己的登录凭证和内部路由头。两种入口都要校验公开地址、登录回跳、Cookie 的域和路径，确保浏览器加载资源、跳转子应用时仍经过相应的 gateway。
+Cloud 成员登录后默认进入同域 `/o/{orgCode}/space/apps`。Cloud 核对路径与登录组织后去掉 `/o/{orgCode}/space` 前缀，经已认证组织的隧道转发给 Gateway。gateway 根据请求目标和本地配置连接应用。保留目标应用需要的用户凭证，在转入上游前剥离 space 自己的登录凭证和内部路由头。两种入口都要校验公开地址、登录回跳、Cookie 的域和路径，确保浏览器加载资源、跳转子应用时仍经过相应的 gateway。
 
 **业务 WebSocket。** 浏览器通过转发入口建立业务 WebSocket。cloud 对 HTTP/1.1 Upgrade 握手执行与普通请求相同的授权和选路，通过业务流将握手转给本地服务。上游返回 `101 Switching Protocols` 后，ReverseProxy 在浏览器与该流之间进行双向复制，gateway 代理本地服务的升级连接。每个业务 WebSocket 在存活期间独占一条逻辑流；同一条机器隧道仍能承载其他请求。校验 Origin 的服务应允许实际页面的公网来源。[Go WebSocket 升级处理](https://go.dev/src/net/http/httputil/reverseproxy.go)
 

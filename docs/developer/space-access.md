@@ -66,15 +66,27 @@ Platform 保护添加码原文，只发校验摘要。Cloud 按组织串行提�
 
 ## 公网浏览器
 
+公网工作台的基础路径为 `/o/{orgCode}/space`。使用 Cloud 公网组织标识，内网保持 `/space`。以 `east` 为例，应用页面、Platform API、前端资源和子应用挂载分别从 `/o/east/space/apps/`、`/o/east/space/api/`、`/o/east/space/assets/`、`/o/east/space/_apps/` 访问。Cloud 自身仍使用 `/login`、`/api/` 和 `/static/space/`。子应用向宿主提供应用内路径，由宿主生成浏览器地址。
+
+Cloud 移除工作台基础路径，核对组织和出口绑定。普通工作页需要成员会话，目标组织不符时由登录页确认切换。成员专用的 API 和 WebSocket 未登录时返回 401，组织不符时返回 409。旧地址下的写入请求不会转发或重放。登录页和目标组织的工作台共用一个来源。
+
 1. `GET /api/organizations` 只列出该浏览器已添加的组织和当前登录。添加链接由浏览器读取 URL 片段并清除。用 `POST /api/organizations/preview` 提交 `code`，核对返回的名称和标识。
 2. `POST /api/organizations/confirm` 带 `confirmation` 和 `temporary`。确认成功返回 204。同一确认重复提交不重复扣次。移除时调用 `POST /api/organizations/remove` 并传 `org`。
 3. `POST /api/auth/start` 带 `org` 和 `temporary`。再向 `POST /api/auth/login` 提交 `org`、`attempt`、`identifier` 和 `password`。428 时在原尝试上加 `newPassword`。仅 204 表示完成登录。成员校验、账号、密码策略及本地会话归 Platform。
-4. `POST /space/api/auth/session/restore` 从 HttpOnly Cookie 恢复工作台，返回 `publicRef` 和 `expiresAt`。LAN 返回 `generation`。工作台请求携带 `X-Space-Generation`，WebSocket 用 `__space_generation`，入口校验并剥离。它们不是登录凭证。切换前使用当前代次调用 `POST /api/auth/logout`。过期代次遇到 409 应丢弃旧页面状态。
+4. `POST /o/{orgCode}/space/api/auth/session/restore` 从 HttpOnly Cookie 恢复工作台，返回 `publicRef` 和 `expiresAt`。LAN 返回 `generation`。工作台请求携带 `X-Space-Generation`，WebSocket 用 `__space_generation`，入口校验并剥离。Cloud 在子应用成功的 POST 响应中用 `X-Space-Generation` 返回本次请求已验证的登录代次，供 Page 等应用建立同一会话的 WebSocket。该值不能用作登录凭证。切换前使用当前代次调用 `POST /api/auth/logout`。过期代次遇到 409 应丢弃旧页面状态。
 5. 浏览器写入使用同源 Origin 和 JSON。入口错误读取 `error.code`、`error.requestId`。业务失败保留业务响应，写入结果不明时先核对业务记录。应用上传、订阅和流应使用宿主传入的取消信号。
+
+### 接入访客分享
+
+分享链接使用 `/o/{orgCode}/space/apps/{appKey}/shared/…`。公网分享页恢复会话时附带 `X-Space-Share: 1`。同组织有效成员沿用原身份及登录代次。未登录或已登录其他组织时收到 401，按访客加载，保留原有登录。此提示头没有授权作用。普通页面的跨组织恢复仍返回 409。
+
+1. 宿主通过 `GET /api/portal/apps/{appKey}/shared-entry?abi=1` 查询入口，加载已登记版本的 `shared` 模块或 Wujie 入口。
+2. 子应用通过宿主的 `sdk.fetch` 调用应用内的 `/shared/api/…`。访客可以 GET、HEAD 和同源 POST，无需成员登录代次。访问证明由应用放在请求头，提取码通过请求体提交。两者都不要写入 URL、日志或回跳参数。
+3. Cloud 和 Gateway 共用[访客路径规则](../../shared/workspace/guest.go)。新增分享入口或访问证明头时，核对[Cloud 请求头](../../cloud/backend/guest.go)与[Gateway 访客检查](../../gateway/internal/relay/cloud_share.go)。子应用必须逐次校验分享范围和资源权限。详见[公网访客分享](../features/current/public-guest-sharing/README.md)。
 
 ## Gateway 与 Platform
 
-- 入口通过受信链路写入 `X-Space-Entry`。Cloud 传 `X-Space-Session` 和 `X-Space-Binding`。仅 Gateway 向 Platform 添加 `X-Space-Local-Org-Id`。Gateway 过滤浏览器伪造的身份头，Platform 校验会话、入口和组织。业务侧使用经 Platform 核验的本地身份。
+- 入口通过受信链路写入 `X-Space-Entry`。成员请求由 Cloud 传 `X-Space-Session` 和 `X-Space-Binding`。访客只传隧道标记 `X-Space-Guest: share` 和目标绑定，没有成员凭据。仅 Gateway 向 Platform 添加 `X-Space-Local-Org-Id`。Gateway 过滤浏览器伪造的身份头，Platform 校验会话、入口和组织。业务侧使用经 Platform 核验的本地身份。
 - `GET /api/internal/gateway/apps` 返回 `{"complete":true,"count":0,"apps":[]}` 表示撤下全部。批次不完整暂停发现，完整批次中可定位到键的异常仅影响该键。已发布连接采用 READY、READY_ACK、PUBLISHED 顺序。
 - 本地验证可设置 `SPACE_TEST_DATABASE_URL` 指向有建 schema 权限的专用 PostgreSQL 测试库，运行 `go test -race ./cloud/... ./gateway/... ./shared/...`。测试创建独立 schema 并清理。不设置时跳过数据库并发用例。另运行 `python3 tests/access/integration.py`、`./tests/tunnel/run.sh`、`./tests/tunnel/run.sh --network` 和 `./tests/tunnel/run.sh --upgrade`。
 
@@ -85,7 +97,7 @@ Platform 保护添加码原文，只发校验摘要。Cloud 按组织串行提�
 - 登录前先读取组织列表。组织记录含 `reference`、`addedAt`、`temporary`。本次浏览器新添加且尚未完成登录的组织还返回 `addition`，提交到 `/api/auth/start`，与会话级标记和组织授权共同核对。首次登录前可以改选临时使用，无需保留短期确认凭证。标记本身不能用于登录。新尝试令旧表单失效。提交密码时 Cloud 在短时浏览器记录上互斥，完成时再核对会话和授权。此记录五分钟过期。
 - 登录回执丢失后，浏览器先读取当前登录。若已有有效会话，直接恢复。缺少会话凭证且同一浏览器、同一授权已有登录提交时，`/api/auth/start` 返回 409 `LOGIN_UNCONFIRMED` 和 `X-Space-Previous-Attempt`。仅在用户主动确认后将该编号作为 `replaceAttempt` 重开发起登录，撤销对应公网会话并重新提交本次填写的密码，不恢复旧凭证。
 - LAN 请求带代次而凭证缺失时返回 401 `GATEWAY_SESSION_EXPIRED`。代次不符时返回 409 `GATEWAY_SESSION_CHANGED`，停止旧页面请求，不注销新会话。429 和 `AITHRU_AUTH_LOGIN_LOCKED` 按 `Retry-After` 等待。上游没有提供可用的等待时间时，页面默认等待 60 秒，实际解锁时间仍由 Platform 决定。工作台显式标记前台业务操作，后台日志查询和管理状态核对不续期。
-- LAN 和公网已登录的写入与升级都校验登录代次。登录和首次恢复不需要预先知道代次。登录回跳只保留应用列表、单个应用和分享中心的 links 或 received 标签。无关查询和片段丢弃。
+- LAN 和公网已登录的写入与升级都校验登录代次。登录和首次恢复不需要预先知道代次。登录回跳支持应用列表、单个应用和分享中心的 `links` 或 `received` 标签。公网还支持同组织的 `/apps/{appKey}/shared/…`，其中资源路径为两到三段，规则见[回跳校验](../../shared/workspace/path.go)。无关查询和片段丢弃。
 - 公网退出正常返回 204。本地撤销未确认时返回 200 和 `{"localConfirmed":false,"code":"LOGOUT_UNCONFIRMED"}`。两种结果均须清理工作台登录。会话已切换返回 409，禁止代替新账号重试。
 - Cloud 限流按一分钟窗口分别计算预览、确认及恢复、发起登录、密码提交。各组上限为每浏览器 30、直连来源 240、全局 3000。登录另有组织上限 600。管理员按来源 120 和账号 12 独立限制，成功重置该账号计数。入口错误使用 JSON 的 `error.code`、`error.message`、`error.requestId`，并返回 `X-Request-ID`。
 - 本机联调回环地址应用时，Gateway 显式设置 `GATEWAY_ALLOW_LOOPBACK_APPS=true`，Platform 使用 dev 配置或 `aithru.space.allow-loopback-apps=true`。生产环境保持关闭。静态地址校验仍需配合可信内部 DNS 和容器网络隔离。
@@ -96,7 +108,9 @@ Platform 保护添加码原文，只发校验摘要。Cloud 按组织串行提�
 
 验证既有部署升级时，用 `SPACE_PREVIOUS_PLATFORM_JAR=/path/to/previous.jar python3 tests/access/workspace.py`。脚本先用历史 JAR 建库并初始化，使用 `pg_dump` 和 `pg_restore` 验证备份，再启动新 JAR 在原库上运行 Flyway。核对组织与成员不变、内网确认和原账号登录。仅使用测试库和随机测试密码。
 
-运行 `python3 tests/access/integration.py` 可验证公网会话撤销、TLS WebSocket 升级、SSE、分段下载及隔离。
+运行 `python3 tests/access/integration.py` 可验证内外网访客访问、提取码、撤销、跨组织会话隔离、TLS WebSocket 升级、SSE 和分段下载。
+
+构建相邻 Agent 的生产前端后，运行 `SPACE_TEST_AGENT_DIST=../aithru-agent/frontend/dist python3 tests/access/workspace.py`。脚本在临时库登记 Agent，使用真实的分享模块和模拟的分享 API，验证匿名阅读、输错提取码、重新验证、撤销后清除正文和主动登录回跳。未设置该变量时仍验证访客页面、分享入口查询和组织切换。
 
 ## Cloud 独立部署回归
 

@@ -228,7 +228,7 @@ func (a *gatewayAuth) protectApp(proxy *httputil.ReverseProxy, assets *moduleAss
 				return
 			}
 			w.Header().Set("Cache-Control", "private, no-store")
-			if sharedAPI && r.Context().Value(tunnelRequest{}) == nil && len(r.CookiesNamed(sessionCookie)) == 0 {
+			if sharedAPI && shareGuest(r) {
 				proxy.ServeHTTP(w, r)
 				return
 			}

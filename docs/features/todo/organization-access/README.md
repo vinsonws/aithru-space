@@ -30,6 +30,8 @@
 
 ### 登录后的工作台
 
+[公网工作台的组织路径](../../current/workspace-org-routing/README.md)规定了分享链接、登录回跳和旧书签的处理方式。
+
 成员登录成功后，浏览器经 Cloud 和已绑定的 Gateway 打开该组织本地 Platform 的 `/apps`。工作台的 HTML、导航、应用入口和交互均由该部署的 Platform 提供。Gateway 的 `platform` 上游应指向同时提供页面和 API 的套件 Web 入口。
 
 验收时使用仅能访问 Cloud 的浏览器。从组织登录页进入后，应能看到与内网一致的工作台，刷新后仍保持登录，并能从工作台打开有权限的应用。页面依赖的脚本、字体、图片、API 和业务 WebSocket 也要经过相应的出口。组织出口离线时应提示不可用。
@@ -46,9 +48,9 @@
 | --- | --- | --- |
 | Cloud 页面 | `/`、`/login`、`/admin/login`、`/admin/` | 首页、组织登录、管理员登录和管理后台。 |
 | Cloud API | `/api/auth/*`、`/api/admin/*`、`/api/gateway/*` | Cloud 处理自己的接口。WSS 隧道可用专用路径，原生 TLS 和 QUIC 使用对应监听入口。 |
-| 应用转发 | `/space/` | 表示客户端访问 Cloud 转发入口的基础地址。Cloud 根据公网会话选择组织的 Gateway 出口。 |
+| 应用转发 | `/o/{orgCode}/space/` | Cloud 核对路径中的组织和当前登录，再选择该组织的 Gateway 出口。 |
 
-成员登录后直接打开同域 `/space/apps`。Cloud 使用现有的 HttpOnly 成员会话查找活动出口，去掉 `/space` 后保留路径和查询参数，转发给 Gateway 的 `platform` 服务。Cloud 的管理和成员 Cookie 在转发前被移除。
+成员登录后默认打开同域 `/o/{orgCode}/space/apps`。Cloud 使用现有的 HttpOnly 成员会话查找活动出口，去掉 `/o/{orgCode}/space` 后保留路径和查询参数，转发给 Gateway 的 `platform` 服务。Cloud 的管理和成员 Cookie 在转发前被移除。
 
 ## 三种业务转发方式
 

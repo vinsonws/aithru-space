@@ -50,13 +50,14 @@ Cloud 和 Gateway 可以按任意顺序启动。若更改 Cloud 的 `SPACE_DEV_P
 
 ## 验证子系统自动挂载
 
-Gateway 通过 `GATEWAY_PLATFORM_WEB_URL` 访问工作台。开发模式默认使用内网端口 `80`，Cloud 工作台通过已认证的隧道访问同一组路径。
+Gateway 通过 `GATEWAY_PLATFORM_WEB_URL` 访问工作台。开发模式默认使用内网端口 `80`。Cloud 在工作台路径前加上 `/o/{orgCode}`，通过已认证的隧道访问相同的上游。
 
 | 浏览器路径示例 | 匹配服务 | 上游收到的路径 |
 | --- | --- | --- |
 | `/space/login`（内网） | Gateway | Gateway 直接返回登录表单 |
 | `/space/_apps/drive/files?folder=1` | Drive | `/files?folder=1` |
 | `/space/_apps/agent/chat` | Agent | `/chat` |
+| `/o/east/space/_apps/agent/chat`（公网） | Agent | `/chat` |
 
 站点配置只需指定 Platform Web 入口。子系统在自身部署环境提供 `AITHRU_APP_ENDPOINT`，由 SDK 登记。升级时先从 Gateway 网络查询 Platform 后端的 `GET /api/internal/gateway/apps`，核对所有应发布的 appKey 和地址。格式示例为 `{"apps":[{"appKey":"drive","endpoint":"http://drive-frontend:80"}]}`。
 
@@ -154,11 +155,26 @@ Platform 的 Web 入口用于页面转发。登录、会话恢复、校验和活
 
 重置邀请时会带回原有时间和次数限制，请核对确认框中的截止时间与次数。原码无法解密时仍可停止或重置邀请。进入 Gateway 详情可分别查看隧道、认证、应用发现及最近业务成功时间。空白时间表示进程启动后还未观察到相应事件。
 
-组织成员登录后直接进入同域 `/space/apps`。开发地址为 `https://localhost:18443/space/apps`，公网默认地址为 `https://space.ailink.work/space/apps`。入口反向代理保留 Host 并支持 WebSocket Upgrade。使用 `SPACE_PUBLIC_URL` 指定部署的 HTTPS 来源。
+## 公网工作台与分享链接
 
-部署时同时更新 Cloud 和支持 `/space` 基础路径的 Platform 前端。Cloud 把 `/space/apps` 经当前组织的 Gateway 转发到 Platform 的 `/apps`，Platform 的 API 从 `/space/api/` 访问。Platform 构建文件使用 `/assets/`，Cloud 自身的资源使用 `/static/space/`。内网通过 Gateway 访问同样使用 `/space/apps`。
+浏览器地址栏中的 `/o/east/` 表示公网组织 `east`。请以 Cloud 的组织标识为准，内网短标识可能不同。
 
-Cloud 管理页面与各组织的工作台共享浏览器来源。仅发布由平台方信任的套件前端。Cloud 会过滤转发给上游的请求 Cookie 和上游写回的 Cookie，以保留 Space 会话的控制权。
+| 入口 | 示例地址 |
+| --- | --- |
+| 公网工作台 | `https://space.ailink.work/o/east/space/apps` |
+| 公网对话分享 | `https://space.ailink.work/o/east/space/apps/agent/shared/threads/123` |
+| 本机开发 Cloud | `https://localhost:18443/o/east/space/apps` |
+| 内网工作台 | `http://<Gateway 内网 IP>/space/apps` |
+
+要通过外网分享，请在公网工作台打开资源，设置分享范围并复制链接。内网复制的链接继续使用内网地址。两种入口使用同一份分享设置，有效期、撤销和可执行的操作都以应用当前的权限为准。
+
+- **允许匿名查看**　收件人打开链接即可查看，无需先添加组织或登录。
+- **需要提取码**　将提取码与链接分开发给收件人。收件人在分享页输入提取码，验证通过后查看。提取码只用于这份分享，不能用来添加组织。
+- **需要成员权限**　收件人可在分享页点“登录”，使用目标组织账号登录后回到原资源。尚未添加该组织时需向管理员获取邀请。已登录其他组织时，打开分享链接会保留原登录，主动登录目标组织时才会提示切换。
+
+**升级顺序**　先更新 Platform 及相关子应用前端，再更新 Gateway，最后更新 Cloud。旧版 Gateway 会拒绝公网访客的分享请求。保留原有 Gateway 身份、组织和数据库。反向代理将完整路径和 Host 交给 Cloud，支持 WebSocket Upgrade。`SPACE_PUBLIC_URL` 仍只填 HTTPS 来源，例如 `https://space.ailink.work`。升级后刷新已打开的工作台。旧的 `/space/apps` 书签会转到当前组织。旧公网分享链接没有组织标识，需要分享者重新复制。
+
+Cloud 管理页面与各组织的工作台共享浏览器来源。组织路径无法隔离不同组织的浏览器脚本。仅接入可信的 Gateway、Platform 和子应用。访客请求不会向上游发送浏览器 Cookie，访客响应也不能写入 Cookie。
 
 ## 换出口、轮换与撤销
 
@@ -176,7 +192,7 @@ Cloud 管理页面与各组织的工作台共享浏览器来源。仅发布由�
 
 ## 后台日常管理
 
-进入 Cloud 管理中心后，从左侧导航切换页面。点侧栏右上角的图标收起导航，点左上角的 AT 图标重新展开。手机上点左上角选择页面。从右上角的「管」菜单可退出登录。
+进入 Cloud 管理中心后，从左侧导航切换页面。点侧栏右上角的图标收起导航，点左上角的展开按钮或 AT 图标重新展开。手机上点左上角选择页面。从右上角的「管」菜单可退出登录。
 
 在「用户活动」和「接入记录」中，点组织名称可按名称或标识搜索。筛选菜单内的对勾表示当前选项。可以用上下方向键移动，按 Enter 选中，按 Esc 取消。
 
@@ -190,7 +206,7 @@ Cloud 管理页面与各组织的工作台共享浏览器来源。仅发布由�
 
 在“组织管理”搜索组织名称、组织标识或 Cloud 组织 ID，可按状态筛选。点击组织打开独立页面 `/admin/orgs/<org>`。页面展示当前 Gateway、待激活和历史注册。注册码失效时重新签发，重发会撤销同一用途的未用旧码。
 
-组织详情顶部显示组织标识、可复制的 Cloud 组织 ID 和启用状态。「当前 Gateway」显示连接状态、在线时使用的隧道协议和最近接入时间。组织处于启用状态时，Gateway 仍可能离线。Cloud 异常停止时可能没有断开记录，当前在线状态以实际隧道为准。
+组织详情页头显示组织名称和启用状态。下方可查看组织标识、复制 Cloud 组织 ID，并核对 Gateway 最近接入时间。「当前 Gateway」显示连接状态和在线时使用的隧道协议。组织处于启用状态时，Gateway 仍可能离线。Cloud 异常停止时可能没有断开记录，当前在线状态以实际隧道为准。
 
 近 7 天连接趋势和最近接入记录仅显示当前组织的数据。点击“全部记录”查看该组织的完整接入记录。下方有四个页签。
 

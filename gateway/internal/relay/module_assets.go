@@ -48,7 +48,7 @@ func (m *moduleAssets) serve(a *gatewayAuth, w http.ResponseWriter, r *http.Requ
 		gatewayError(w, r, 404, "GATEWAY_MODULE_NOT_FOUND")
 		return
 	}
-	guest := match[2] == "shared" && r.Context().Value(tunnelRequest{}) == nil && len(r.CookiesNamed(sessionCookie)) == 0
+	guest := match[2] == "shared" && shareGuest(r)
 	if !guest && a.verifiedSession(w, r, nil) == nil {
 		return
 	}

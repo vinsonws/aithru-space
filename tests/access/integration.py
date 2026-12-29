@@ -86,6 +86,11 @@ class Platform(BaseHTTPRequestHandler):
             self.send_header("Content-Length",str(len(content)))
             self.end_headers()
             self.wfile.write(content)
+        elif self.path == "/apps/agent/shared/threads/t1":
+            self.answer({"workspace":self.server.slug})
+        elif self.path == "/api/portal/apps/reports/shared-entry?abi=1":
+            assert not self.headers.get("Cookie") and not self.headers.get("X-Aithru-Portal-Session")
+            self.answer({"appKey":"reports", "integrationMode":"wujie"})
         elif self.path == "/api/internal/gateway/organization":
             self.answer({"id":self.server.org_id,"name":"Local","slug":self.server.slug})
         elif self.path == "/api/internal/gateway/apps":
@@ -147,6 +152,7 @@ class Platform(BaseHTTPRequestHandler):
     def answer(self, value, status=200, retry=None):
         raw = json.dumps(value).encode()
         self.send_response(status)
+        self.send_header("Content-Type", "application/json")
         if retry is not None:
             self.send_header("Retry-After",str(retry))
         if self.path in ("/api/internal/gateway/sessions","/api/internal/gateway/sessions/restore"):
@@ -248,13 +254,23 @@ def suite():
             assert login.url == origin + "/login"
         req(member, "/proxy", want=404)
         req(member, "/_space/enter", want=404)
-        def enter_portal(client):
+        share = "/apps/agent/shared/threads/t1"
+        portal_request(member, "/o/east/space" + share, want=404)
+        with member.open(origin + "/o/east/space/login?next=/o/east/space" + share) as login:
+            html = login.read()
+            assert b'data-target-org="east"' in html and b'data-next="/apps/agent/shared/threads/t1"' in html
+        portal_request(member, "/space" + share, want=410)
+        portal_request(member, "/space/api/auth/session/restore", b"{}", origin, 404)
+        def enter_portal(client, org):
+            workspace = "/o/" + org + "/space"
             with client.open(origin + "/space/apps") as page:
-                assert page.url == origin + "/space/apps"
+                assert page.url == origin + workspace + "/apps"
                 assert b"/assets/portal.js" in page.read()
-            assert portal_request(client,"/assets/portal.js?v=123") == b"/* Platform bundle */"
-            portal_request(client,"/space/api/auth/session/restore",b"{}","https://other.invalid",403)
-            restored = json.loads(portal_request(client,"/space/api/auth/session/restore",b"{}",origin))
+            assert portal_request(client,workspace+"/assets/portal.js?v=123") == b"/* Platform bundle */"
+            with client.open(origin + workspace + "/api/portal/apps") as apps:
+                assert apps.headers.get("X-Aithru-App-Paths") == workspace + "/apps/reports"
+            portal_request(client,workspace+"/api/auth/session/restore",b"{}","https://other.invalid",403)
+            restored = json.loads(portal_request(client,workspace+"/api/auth/session/restore",b"{}",origin))
             assert restored["user"]["id"] == "u1" and "accessToken" not in restored
         def db_value(sql):
             socket_dir=(tmp/"postgres/postmaster.pid").read_text().splitlines()[4]
@@ -320,7 +336,42 @@ def suite():
         create_org("new-east", "Cloud 东区")
         new_org = next(o for o in state()["organizations"] if o["code"] == "new-east")
         class Reports(BaseHTTPRequestHandler):
+            def shared(self):
+                assert not self.headers.get("Cookie") and not self.headers.get("Authorization")
+                actor = self.headers.get("X-Aithru-User-Id")
+                if self.path == "/shared/api/member":
+                    assert actor == "u1" and self.headers.get("X-Aithru-Org-Id") == upstream.org_id
+                    return Platform.answer(self, {"member": actor})
+                assert not any(k.lower().startswith(("x-aithru-", "x-space-")) for k in self.headers)
+                if self.command == "POST":
+                    assert self.path == "/shared/api/reports/r1/verify-code"
+                    data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                    if data["code"] == "ABCD":
+                        return Platform.answer(self, {"accessProof":"proof:+/=="})
+                    return Platform.answer(self, {"error":"invalid"}, status=403)
+                if self.server.revoked:
+                    return Platform.answer(self, {"error":"revoked"}, status=403)
+                if self.path == "/shared/api/reports/r1" and self.headers.get("X-Drive-Access-Proof") != "proof:+/==":
+                    return Platform.answer(self, {"error":"required"}, status=403)
+                self.send_response(206 if self.headers.get("Range") == "bytes=0-3" else 200)
+                self.send_header("Cache-Control", "public, max-age=3600")
+                self.send_header("Set-Cookie", "fixture=bad; Path=/")
+                self.send_header("X-Space-Generation", "untrusted")
+                self.end_headers()
+                self.wfile.write(b"data")
+
+            def do_POST(self):
+                if self.path.startswith("/shared/api/"):
+                    return self.shared()
+                assert self.path == "/api/open" and self.headers.get("X-Aithru-User-Id") == "u1"
+                assert "X-Space-Generation" not in self.headers
+                self.send_response(200)
+                self.send_header("X-Space-Generation", "upstream-placeholder")
+                self.end_headers()
+
             def do_GET(self):
+                if self.path.startswith("/shared/api/"):
+                    return self.shared()
                 if self.path == "/api/v1/reports/report_1":
                     assert self.headers.get("X-Aithru-User-Id") == "u1" and self.headers.get("X-Aithru-Org-Id") == upstream.org_id
                     assert not self.headers.get("Cookie") and not self.headers.get("Authorization")
@@ -341,10 +392,42 @@ def suite():
                 pass
 
         reports = ThreadingHTTPServer(("127.0.0.1", 0), Reports)
+        reports.revoked = False
         threading.Thread(target=reports.serve_forever, daemon=True).start()
         stack.callback(reports.server_close)
         stack.callback(reports.shutdown)
         upstream.reports_url = f"http://127.0.0.1:{reports.server_port}"
+
+        def visitor(client, host, workspace):
+            def visit(path, code=None, want=200, **extra):
+                headers = {"Content-Type":"application/json", "Origin":host, **extra}
+                data = None if code is None else json.dumps({"code":code}).encode()
+                request = Request(host + workspace + "/_apps/reports/shared/api/" + path, data, headers)
+                try:
+                    response = client.open(request, timeout=8)
+                except HTTPError as error:
+                    response = error
+                with response:
+                    body = response.read()
+                    assert response.status == want, (path, response.status, body[:160])
+                    assert not response.headers.get("Set-Cookie")
+                    if host == origin:
+                        assert response.headers.get_all("Cache-Control") == ["private, no-store"]
+                        assert not response.headers.get("X-Space-Generation")
+                    return body
+            assert visit("public", **{"Authorization":"Bearer fake","X-Aithru-User-Id":"u1",
+                "X-Space-Guest":"share","X-Space-Binding":"wrong","X-Aithru-Activity":"interactive"}) == b"data"
+            resource = "reports/r1"
+            assert json.loads(visit(resource, want=403))["error"] == "required"
+            verify = resource + "/verify-code"
+            visit(verify, "ABCD", 403, Origin="https://other.invalid")
+            assert json.loads(visit(verify, "BAD1", 403))["error"] == "invalid"
+            proof = json.loads(visit(verify, "ABCD"))["accessProof"]
+            headers = {"X-Drive-Access-Proof":proof, "Range":"bytes=0-3"}
+            assert visit(resource, want=206, **headers) == b"data"
+            reports.revoked = True
+            assert json.loads(visit(resource, want=403, **headers))["error"] == "revoked"
+            reports.revoked = False
         runs = [
             ([], "devorg", None),
             (["-transport", "wss"], "devorg", None),
@@ -409,40 +492,53 @@ def suite():
                 cloud_org = next(o for o in state()["organizations"] if o["code"] == org)
                 assert profile["orgId"] == cloud_org["id"] and profile["name"] == cloud_org["name"]
                 assert profile["org"] == org and profile["apps"] == [{"appName":"云盘"}]
-                enter_portal(dev_member)
-                portal_request(dev_member,"/space/internal/cloud/status",want=404)
-                base = "/space/_apps/reports/"
+                enter_portal(dev_member, org)
+                workspace = "/o/" + org + "/space"
+                assert req(dev_member, workspace + share) == {"workspace":org}
+                portal_request(dev_member,workspace+"/internal/cloud/status",want=404)
+                base = workspace+"/_apps/reports/"
                 asset = base + "assets/Report-ABcd1234.js"
                 with dev_member.open(origin + asset) as response:
                     assert response.headers.get_all("Cache-Control") == ["private, max-age=86400, immutable"]
                     vary = ",".join(response.headers.get_all("Vary")).lower()
                     assert "cookie" in vary and "accept-encoding" in vary
-                portal_request(browser(), asset, want=401)
+                with browser().open(origin + asset) as response:
+                    assert response.headers.get_all("Cache-Control") == ["private, no-store"]
+                assert req(browser(), workspace + "/api/portal/apps/reports/shared-entry?abi=1")["appKey"] == "reports"
+                visitor(browser(), lan, "/space")
+                visitor(browser(), origin, workspace)
+                assert req(dev_member, base + "shared/api/member") == {"member":"u1"}
                 for path in (base, base + "widgets.assets.json", base + "assets/report.js", asset + "?v=1"):
                     with dev_member.open(origin + path) as response:
                         assert response.headers.get_all("Cache-Control") == ["private, no-store"]
                 with local_client.open(lan + "/space/sharing") as page:
                     sharing = page.read()
                     assert b"/assets/portal.js" in sharing
-                    assert portal_request(dev_member, "/space/sharing") == sharing
-                if attempt == 2:
-                    assert portal_request(dev_member,"/space/_apps/reports/api/v1/reports/report_1") == b"/api/v1/reports/report_1"
-                    portal_request(browser(),"/space/_apps/reports/api/v1/reports/report_1",want=401)
+                    assert portal_request(dev_member, workspace+"/sharing") == sharing
+                generation = req(dev_member, "/api/organizations")["generation"]
+                opened = Request(origin + base + "api/open", data=b"{}",
+                                 headers={"Origin":origin, "X-Space-Generation":generation})
+                with dev_member.open(opened) as response:
+                    assert response.headers.get_all("X-Space-Generation") == [generation]
+                assert portal_request(dev_member,base+"api/v1/reports/report_1") == b"/api/v1/reports/report_1"
+                portal_request(browser(),base+"api/v1/reports/report_1",want=401)
                 for path, expected in (
                     ("/_apps/reports/redirect", b"/file/id?sign=x%2By"),
                     ("/_apps/reports/archive/2026?q=1", b"/archive/2026?q=1"),
                 ):
                     with local_client.open(lan + "/space" + path) as response:
                         assert response.read() == expected
-                    assert portal_request(dev_member, "/space" + path) == expected
-                portal_request(browser(), "/space/_apps/reports/", want=401)
+                    assert portal_request(dev_member, workspace + path) == expected
+                assert portal_request(browser(), base) == b"/"
+                portal_request(browser(), base+"widgets.assets.json", want=401)
+                portal_request(browser(), base+"shared/api/reports/r1/verify-code", b"{}", want=403)
                 no_cookies = browser()
-                conversation = "/space/api/portal/apps/agent/proxy/v1/bot/conversation?tasks=omit&view=chat"
+                conversation = workspace+"/api/portal/apps/agent/proxy/v1/bot/conversation?tasks=omit&view=chat"
                 portal_request(no_cookies, conversation, want=401, bearer="retired-hosted-token")
-                portal_request(no_cookies, "/space/apps/private-resource", want=401, bearer="retired-hosted-token")
-                portal_request(dev_member,"/space/api/auth/session/logout",b"{}",origin,204)
+                portal_request(no_cookies, workspace+"/apps/private-resource", want=401, bearer="retired-hosted-token")
+                portal_request(dev_member,workspace+"/api/auth/session/logout",b"{}",origin,204)
                 portal_request(no_cookies,conversation,want=401,bearer="retired-hosted-token")
-                portal_request(dev_member,"/assets/portal.js?v=123",want=401)
+                portal_request(dev_member,workspace+"/api/me",want=401)
             runner.send_signal(signal.SIGINT)
             assert runner.wait(timeout=15) == 0
             run_log = (tmp / (label + ".log")).read_text()
@@ -583,16 +679,17 @@ def suite():
         upstream.org_id="org_other_same_slug"
         until(lambda: key["ID"] not in state()["online"].values(),seconds=18)
         assert proc.poll() is None
+        portal_request(browser(), "/o/east/space" + share, want=503)
         upstream.org_id="local-east"
         until(lambda: key["ID"] in state()["online"].values(),seconds=25)
         assert active("east")["id"]==bind
         print("PASS changed Platform ID suspends public tunnel until original mapping returns")
         login_member(member,"east",204)
-        enter_portal(member)
+        enter_portal(member, "east")
         assert db_value("select count(*) from information_schema.columns where table_name='remote_session' and column_name='refresh_box'") == "0"
         live_expiry = "select extract(epoch from expires_at)::bigint from remote_session where revoked_at is null order by expires_at desc limit 1"
         initial_expiry = int(db_value(live_expiry))
-        with member.open(Request(origin + "/space/api/me", headers={"Origin":origin,"X-Aithru-Activity":"interactive"})) as renewal:
+        with member.open(Request(origin + "/o/east/space/api/me", headers={"Origin":origin,"X-Aithru-Activity":"interactive"})) as renewal:
             assert renewal.status == 200
             cookies = renewal.headers.get_all("Set-Cookie")
             assert len(cookies) == 2 and all(ck.startswith("__Host-space-") for ck in cookies)
@@ -603,6 +700,26 @@ def suite():
         create_org("west")
         _,west=gateway("west-gw",grant("west"),org="west",transport="wss")
         assert west["ID"] in state()["online"].values() and key["ID"] in state()["online"].values()
+        # An east session can only use the visitor flow on a west link.
+        before = req(member, "/api/organizations")["generation"]
+        assert req(member, "/o/west/space" + share) == {"workspace":"west"}
+        visitor(member, origin, "/o/west/space")
+        probe = Request(origin+"/o/west/space/api/auth/session/restore", b"{}", {"Origin":origin, "X-Space-Share":"1"})
+        try:
+            member.open(probe)
+            raise AssertionError("unexpected guest session")
+        except HTTPError as error:
+            assert error.code == 401 and not error.headers.get("Set-Cookie")
+        with member.open(origin + "/o/west/space/login?next=/o/west/space" + share) as page:
+            html = page.read()
+            assert b'data-target-org="west"' in html and b'data-next="/apps/agent/shared/threads/t1"' in html
+        for path in ("/api/me", "/_apps/reports/api/open", "/api/portal/apps"):
+            portal_request(member, "/o/west/space" + path, want=409)
+        for action in ("restore", "logout"):
+            portal_request(member, "/o/west/space/api/auth/session/" + action, b"{}", origin, 409)
+        assert req(member, "/api/organizations")["current"] == "east"
+        assert req(member, "/api/organizations")["generation"] == before
+        print("PASS LAN and public guest, code, proof, revocation, scoped member and cross-org isolation")
         outsider=browser()
         login_member(outsider,"west",403)
         req(outsider,"/api/auth/me",want=401)
@@ -625,14 +742,14 @@ def suite():
         req(browser(), "/api/auth/start", {"OrgName": "东区运营"}, 400)
         req(browser(), "/api/auth/start", {"Org": "east"}, 403)
         login_member(other,"east")
-        enter_portal(other)
+        enter_portal(other, "east")
         sid = next(row["id"] for row in req(admin, sessions_url) if row["id"] != original["id"])
         revoke = {"Org":"east", "Action":"revoke-session", "ID":sid}
         req(admin, "/api/admin/change", {**revoke, "Org":"west"}, 403)
         upstream.socket_closed = threading.Event()
         # Real TLS upgrade through Cloud and the authenticated Gateway. The
         # generation travels as a query parameter and must not reach Platform.
-        path = "/space/api/portal/socket?__space_generation="+sid
+        path = "/o/east/space/api/portal/socket?__space_generation="+sid
         request = Request(origin+path)
         jar = next(h.cookiejar for h in other.handlers if hasattr(h,"cookiejar"))
         jar.add_cookie_header(request)
@@ -647,7 +764,7 @@ def suite():
         while ws.readline() not in (b"\r\n",b""): pass
         assert ws.read(4)==b"\x81\x02ok"
         upstream.disconnected = threading.Event()
-        with other.open(origin + "/space/api/portal/stream",timeout=6) as stream:
+        with other.open(origin + "/o/east/space/api/portal/stream",timeout=6) as stream:
             assert stream.readline() == b"data: running\n"
             start = time.monotonic()
             req(admin, "/api/admin/change", revoke, 204)
@@ -659,13 +776,13 @@ def suite():
             until(lambda: all(not x["active"] for x in req(admin, "/api/admin/state?org=east")["traffic"].values()), seconds=4)
             elapsed=time.monotonic()-start
             assert elapsed<5,elapsed
-        with member.open(Request(origin+"/space/api/portal/transfer", headers={"Range":"bytes=2-5","If-Range":'"v1"'}),timeout=5) as download:
+        with member.open(Request(origin+"/o/east/space/api/portal/transfer", headers={"Range":"bytes=2-5","If-Range":'"v1"'}),timeout=5) as download:
             assert download.status==206 and download.headers["Content-Range"]=="bytes 2-5/6"
             assert download.headers["ETag"]=='"v1"' and download.read()==b"cdef"
         print(f"PASS revoked SSE and WebSocket released in {elapsed:.2f}s, other session retained range and ETag")
         assert req(admin, sessions_url) == [original]
         req(other, "/api/auth/me", want=401)
-        portal_request(other, "/assets/portal.js?v=123", want=401)
+        portal_request(other, "/o/east/space/api/me", want=401)
         events = req(admin, events_url)["events"]
         assert all(e["org"] == "east" for e in events)
         event = next(e for e in events if e["action"] == "revoke-session")
@@ -765,17 +882,17 @@ def suite():
         assert req(admin, "/api/admin/events?org=east&binding=" + bind)["events"]
         assert req(admin, "/api/admin/metrics?org=east")["registrations"] == 2
         req(member,"/api/auth/me",want=401)
-        portal_request(member,"/assets/portal.js?v=123",want=401)
+        portal_request(member,"/o/east/space/api/me",want=401)
         req(browser(),"/api/gateway/verify",{"ID":new["ID"],"Secret":new["Secret"]},403)
         # A retired member cookie must not block a login under the replacement.
         assert db_value(f"SELECT count(*) FROM remote_session WHERE binding_id='{bind}' AND revoked_at IS NULL")=="0"
         login_member(member,"east")
         # Generic permission failures preserve login. Definitive membership failures clear it.
         upstream.restore_failure="AITHRU_PERMISSION_DENIED"
-        portal_request(member,"/space/api/auth/session/restore",b"{}",origin,403)
+        portal_request(member,"/o/east/space/api/auth/session/restore",b"{}",origin,403)
         assert req(member,"/api/organizations")["current"]=="east"
         upstream.restore_failure="AITHRU_AUTH_USER_DISABLED"
-        portal_request(member,"/space/api/auth/session/restore",b"{}",origin,401)
+        portal_request(member,"/o/east/space/api/auth/session/restore",b"{}",origin,401)
         assert not req(member,"/api/organizations")["current"]
         upstream.restore_failure=None
         temporary = browser()
@@ -785,7 +902,7 @@ def suite():
         until(lambda:newer["ID"] not in state()["online"].values())
         until(lambda:"Cloud tunnel stopped" in (tmp/"east-new.log").read_text())
         assert next_proc.poll() is None  # LAN remains available after Cloud revocation
-        logout = json.loads(portal_request(temporary,"/space/api/auth/session/logout",b"{}",origin))
+        logout = json.loads(portal_request(temporary,"/o/east/space/api/auth/session/logout",b"{}",origin))
         assert logout["localConfirmed"] is False
         ended=req(temporary,"/api/organizations")
         assert not ended["current"] and not ended["organizations"]
@@ -802,6 +919,7 @@ def suite():
         req(admin,"/api/admin/change",{"Org":"west","Action":"disable"},204)
         until(lambda: "Organization paused" in (tmp/"west-gw.log").read_text())
         assert west["Binding"] not in state()["online"]
+        portal_request(browser(), "/o/west/space" + share, want=404)
         req(admin,"/api/admin/change",{"Org":"west","Action":"enable"},204)
         until(lambda:state()["online"].get(west["Binding"])==west["ID"],seconds=50)
         print("PASS paused device automatically reconnects with the original binding and credential")

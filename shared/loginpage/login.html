@@ -53,7 +53,7 @@
           <p id="description">输入账号信息以访问 Aithru Space。</p>
         </header>
         {{if .Cloud}}
-        <div id="organizations" class="organization-list"></div>
+        <div id="organizations" class="organization-list" data-target-org="{{.TargetOrg}}" data-next="{{.Next}}"></div>
         <form id="addOrg" class="field">
           <label for="invitation" data-text="invitation">组织添加码</label>
           <input id="invitation" autocomplete="off" required maxlength="128" placeholder="输入管理员提供的添加码">

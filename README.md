@@ -90,7 +90,7 @@ curl --noproxy '*' --resolve demo.localhost:80:127.0.0.1 http://demo.localhost/
 
 可用 `-listen` 限定监听地址。使用自定义站点名时，为其配置内网 DNS；启用 HTTPS 时用 `-cert` 和 `-key` 提供与站点名匹配的 HTTPS 证书。应用生成绝对链接或设置 Cookie 域时，须使用该站点的对外地址。需要使用固定身份时，把[本地注册指南](docs/manual/space-local-registration.md)中的隧道和凭证参数放在服务映射之前。首次注册等待 Cloud 或隧道重连时，内网入口仍可独立转发。
 
-成员首次在 Cloud 的 `/login` 确认添加组织，选择已添加的组织并用 Platform 账号登录后直接进入同域的 `/space/apps`。开发环境工作台位于 `https://localhost:18443/space/apps`。Cloud 按登录组织选择 Gateway，上游提供原生 Platform 工作台。部署时同步更新 Cloud 与支持 `/space` 基础路径的 Platform 前端。见[本地注册指南](docs/manual/space-local-registration.md)。
+成员在 Cloud 的 `/login` 添加组织，用 Platform 账号登录后进入 `/o/{orgCode}/space/apps`。例如公网组织 `east` 的开发地址为 `https://localhost:18443/o/east/space/apps`。工作台和分享链接都保留公网组织标识。成员页面需要登录目标组织，分享页按内网原有权限支持匿名查看和提取码访问。内网仍用 `/space/apps`。升级顺序和旧链接处理见[公网工作台与分享链接](docs/manual/space-local-registration.md#公网工作台与分享链接)。
 
 ## 运行隧道集成测试
 

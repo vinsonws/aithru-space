@@ -223,7 +223,7 @@ function renderOrgSummary(org, binding) {
   setStatus(one("#gateway-status"), binding ? bindingStatus(binding) : "未注册");
   one("#gateway-protocol").textContent = protocolName(state.protocols[binding?.id]);
   one("#last-access").textContent = binding?.last_online
-    ? "最近接入　" + recent(binding.last_online)
+    ? "最近接入 " + recent(binding.last_online)
     : "尚无接入记录";
   one("#detail-sessions").textContent = metrics.sessions;
   one("#detail-grants").textContent = org.grants;
@@ -984,33 +984,49 @@ async function renderUsers() {
 }
 const sidebar = one("#admin-nav");
 const mobile = matchMedia("(max-width: 768px)");
-const trigger = one("#open-nav");
+const navToggle = one("#nav-toggle");
 let collapsed = false;
 try {
   collapsed = localStorage.getItem("aithru:cloud:collapsed") === "true";
 } catch { /* Storage can be disabled. */ }
 
-function toggleNavigation(open) {
-  if (mobile.matches) {
-    if (open) sidebar.showModal();
-    else sidebar.close();
-    return;
-  }
-  sidebar.open = open;
-  collapsed = !open;
-  try {
-    localStorage.setItem("aithru:cloud:collapsed", String(collapsed));
-  } catch { /* Keep the preference for this page. */ }
-  (open ? one("#close-nav") : trigger).focus();
+function updateNavigation() {
+  const expanded = mobile.matches ? sidebar.open : !collapsed;
+  one("#view-admin").classList.toggle("nav-compact", mobile.matches || collapsed);
+  // Keep the desktop pane in the layout until the width transition finishes.
+  sidebar.inert = !mobile.matches && collapsed;
+  navToggle.setAttribute("aria-expanded", String(expanded));
+  navToggle.title = expanded ? "收起导航" : "展开导航";
+  navToggle.setAttribute("aria-label", navToggle.title);
 }
 function syncNavigation() {
   if (sidebar.open) sidebar.close();
-  sidebar.open = !mobile.matches && !collapsed;
+  sidebar.open = !mobile.matches;
+  updateNavigation();
+}
+function toggleNavigation() {
+  if (mobile.matches) {
+    if (sidebar.open) sidebar.close();
+    else sidebar.showModal();
+  } else {
+    collapsed = !collapsed;
+    try {
+      localStorage.setItem("aithru:cloud:collapsed", String(collapsed));
+    } catch { /* Keep the preference for this page. */ }
+  }
+  updateNavigation();
 }
 syncNavigation();
 mobile.addEventListener("change", syncNavigation);
-trigger.onclick = () => toggleNavigation(true);
-one("#close-nav").onclick = () => toggleNavigation(false);
+navToggle.onclick = toggleNavigation;
+one("#adminHome").onclick = (event) => {
+  if (navToggle.getAttribute("aria-expanded") === "false") {
+    event.preventDefault();
+    navToggle.click();
+  }
+};
+one("#close-nav").onclick = () => sidebar.close();
+sidebar.onclose = updateNavigation;
 sidebar.onclick = (event) => {
   if (mobile.matches && event.clientX >= sidebar.getBoundingClientRect().right)
     sidebar.close();
@@ -1082,7 +1098,9 @@ one("#all-orgs").onclick = () => showPanel("orgs");
 one("#quick-create").onclick = () => editOrganization();
 one("#quick-records").onclick = () => showPanel("records");
 if (orgCode) {
+  one("#panel-orgs").classList.add("org-detail");
   one("#back-orgs").hidden = false;
+  one("#org-enabled").hidden = false;
   for (const panel of ["users", "records"]) {
     const back = element("a", null, "back-detail");
     back.href = orgPath(orgCode);

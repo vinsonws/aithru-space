@@ -63,7 +63,14 @@ const temp = document.querySelector('#temporary');
 let temporaryGrant = false, addition = '';
 if (temp) temp.onchange = () => { attempt = ''; };
 const notify = () => { try { localStorage.setItem("aithru:login-change", String(Date.now())); } catch {} };
-function destination() {
+// Cloud embeds only validated, workspace-relative destinations. Carry a
+// resource through sign-in only for the organization named by its link.
+const targetOrg = groups?.dataset.targetOrg;
+function destination(org) {
+  if (groups) {
+    const next = !targetOrg || targetOrg === org ? groups.dataset.next : '';
+    return '/o/' + org + '/space' + (next || '/apps');
+  }
   const path = new URLSearchParams(location.search).get('next') || '';
   return /^\/space\/(apps(\/[a-z0-9][a-z0-9._~-]{0,99})?|sharing(\?tab=(links|received))?)$/.test(path) ? path : '/space/apps';
 }
@@ -234,7 +241,7 @@ async function signIn() {
     if (response.status === 204 && groups) {
       if (!temp.checked && !temporaryGrant) persist('lastOrg',selected);
       notify();
-      location.replace(destination());
+      location.replace(destination(selected));
       return;
     }
     const data = await response.json();
@@ -282,7 +289,7 @@ if (groups) {
   const message = document.querySelector('#orgError');
   const input = document.querySelector('#invitation');
   const invite = new URLSearchParams(location.hash.slice(1)).get('add');
-  if (invite) history.replaceState(null, '', location.pathname);
+  if (invite) history.replaceState(null, '', location.pathname + location.search);
   let state;
   let addRetryAt = 0;
   function showAddWait() {
@@ -340,15 +347,22 @@ if (groups) {
     groups.replaceChildren();
     form.hidden = true;
     add.hidden = false;
-    if (state.current) groups.append(button(t('enter')+' '+state.current, () => location.assign('/space/apps')),
+    if (targetOrg && targetOrg !== state.current) {
+      const hint = document.createElement('strong');
+      const available = state.organizations.some(org => org.org === targetOrg);
+      hint.textContent = t(available ? 'linkTarget' : 'addTarget').replace('{org}', targetOrg);
+      groups.append(hint);
+    }
+    if (state.current) groups.append(button(t('enter')+' '+state.current, () => location.assign(destination(state.current))),
       button(t('signOut'), async () => { await call('auth/logout',{},state.generation);notify();location.reload(); }));
     for (const org of state.organizations) {
       const row = document.createElement('div');
       row.append(button(org.name+' · '+org.org+' · #'+org.reference+' · '+new Date(org.addedAt).toLocaleDateString(locale)+(state.current===org.org?' ✓':''), async () => {
-        if (state.current === org.org) return location.assign('/space/apps');
+        if (state.current === org.org) return location.assign(destination(org.org));
         if (state.current) {
           if (!confirm(t('switchOrg'))) return;
-          await call('auth/logout',{},state.generation); notify(); state = await call('organizations'); history.replaceState(null, "", location.pathname);
+          await call('auth/logout',{},state.generation); notify(); state = await call('organizations');
+          if (!targetOrg || targetOrg !== org.org) history.replaceState(null, "", location.pathname);
         }
         pick(org);
       }), button(t('remove'), async () => {
@@ -379,8 +393,14 @@ if (groups) {
     state.organizations.sort((a,b) => Number(b.org === saved('lastOrg')) - Number(a.org === saved('lastOrg')));
     list();
     if (initial && invite) return preview(invite);
-    if (initial && state.current && !location.search.includes('manage')) return location.replace(destination());
-    if (!state.current && state.organizations.length === 1) pick(state.organizations[0]);
+    if (initial && state.current && (!targetOrg || state.current === targetOrg) && !new URLSearchParams(location.search).has('manage')) {
+      return location.replace(destination(state.current));
+    }
+    if (!state.current) {
+      const choice = targetOrg ? state.organizations.find(org => org.org === targetOrg)
+        : state.organizations.length === 1 && state.organizations[0];
+      if (choice) pick(choice);
+    }
   }
   async function preview(code) {
     const item = await call('organizations/preview',{code});
